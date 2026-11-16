@@ -1981,6 +1981,42 @@ physical clearance: a controlled water debug remains required before a
 chemistry-monitor pilot, followed by the separately approved chemistry and
 scientific review described below.
 
+##### Stage 14G3B — planned controlled fixed-condition water validation
+
+**Purpose:** validate the complete Stage 14G3A integration boundary with
+non-chemical liquid before the monitor-only route receives any chemistry-pilot
+material. This is a protocol-integration test, not evidence for optical
+stability or a candidate response.
+
+**Planned configuration:** run the dedicated `stability_monitor` launcher,
+with `auto_stability_mode=monitor` and
+`auto_stability_monitor_only=required`. The normal wavelength `target` and
+`target_tolerance_nm` fields remain blank; preparation, model checkpoints, and
+synthetic stability evidence remain off. Use two explicit, volume-feasible
+water conditions in `stability_monitor_conditions`, each with a unique
+condition ID and declared replicate count. The run uses only the already
+validated mixing and reader configuration; it introduces no new movement,
+packet, or Auto-main behavior.
+
+**Required review evidence:**
+
+- the immutable hashed condition manifest is present before connection;
+- conditions execute only in declared worksheet order, with no generated or
+  retried conditions;
+- normal source/tip preflight and trigger-to-reader mapping remain intact;
+- every raw scan, active-well record, physical reader location, and condition
+  identifier is traceable through the manifest and stability CSVs;
+- `monitor_only` condition rows retain λmax as audit-only and contain no GP,
+  acquisition, target-stop, or checkpoint result; and
+- lifecycle evidence shows each condition drains its bounded observation window
+  before the next begins, with no unplanned cross-batch claim.
+
+**Exit condition:** human review accepts the water-run provenance and confirms
+that the bounded monitor route preserved the established physical and audit
+contracts. A passing water run validates integration only; it does not select
+`H`, timing tolerance, signal bounds, spectral-QC thresholds, or a chemistry
+response version.
+
 **Evidence required:**
 
 - replicate trajectories spanning the practical range from stable to visibly
@@ -2131,7 +2167,7 @@ error and optical retention.
 
 #### Recommended sequencing from the current state
 
-1. Perform one controlled Stage 14G3A water debug using an explicit
+1. Perform one controlled Stage 14G3B water debug using an explicit
    fixed-condition worksheet. Verify manifest provenance, target-free rejection
    behavior, ordinary source/tip preflight, trigger/scan mapping, and audit-only
    exports. This validates integration, not chemistry.
