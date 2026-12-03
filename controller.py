@@ -35349,6 +35349,156 @@ class AutoStabilityMonitorContr(AutoContr):
             )
         self._run_monitor_only(port, simulate=False, no_pr=False)
 
+    def _write_auto_stability_monitor_report(self):
+        '''Write the final report for a fixed, non-optimizing monitor run.
+
+        This report deliberately describes only the declared-condition
+        monitoring contract.  It must not reuse the stability-only selection
+        report because this route neither constructs a model nor chooses a
+        condition from observed data.
+        '''
+        report_path = os.path.join(self.out_path, 'auto_run_report.md')
+        summary = getattr(self, 'auto_stability_reporting_summary', {}) or {}
+        manifest = self.auto_stability_monitor_manifest or {}
+        conditions = manifest.get('conditions', [])
+        lines = [
+            '# Fixed-Condition Stability Monitor Run Report',
+            '',
+            'This was an operator-declared, target-free monitoring run. It '
+            'did not construct or update an optimizer, GP, acquisition score, '
+            'target-stop decision, or model checkpoint.',
+            '',
+            '## Declared condition contract',
+            '',
+            '- Declared conditions: {}.'.format(len(conditions)),
+            '- Immutable condition manifest: '
+            '`pr_data/stability/stability_monitor_condition_manifest.json` '
+            '(`{}`).'.format(manifest.get('manifest_sha256', 'not recorded')),
+            '- Mixing mode: `{}`; initial scan policy: `{}`.'.format(
+                self.robo_params.get('auto_stability_mixing_mode'),
+                self.robo_params.get('auto_stability_scan_schedule')
+            ),
+            '- Observation window: {} s.'.format(
+                self.robo_params.get('auto_stability_observation_window_s')
+            ),
+            '',
+            '## Monitoring evidence',
+            '',
+            '- Stability artifacts: `pr_data/stability/`.',
+            '- Condition/replicate audit: '
+            '`pr_data/auto_model_performance_log.csv`.',
+            '- Trajectory rows: {}; well metrics: {}; eligible well metrics: {}.'
+            .format(
+                summary.get('trajectory_row_count', 0),
+                summary.get('well_metric_count', 0),
+                summary.get('eligible_well_count', 0)
+            ),
+            '- Every reported lambda maximum is audit-only in this route.',
+            '',
+        ]
+        reporting_error = summary.get('error')
+        if reporting_error:
+            lines.extend([
+                '## Reporting status',
+                '',
+                '- One or more stability CSV exports failed after physical '
+                'execution: `{}`.'.format(reporting_error),
+                '- Raw reader files and the append-only scan manifest remain '
+                'the authoritative evidence for review.',
+                '',
+            ])
+        scheduler_audit_error = summary.get('scheduler_audit_error')
+        scheduler_audit_summary = summary.get('scheduler_audit_summary')
+        if scheduler_audit_error:
+            lines.extend([
+                '## Scheduler audit',
+                '',
+                '- Scheduler audit was not generated: `{}`.'.format(
+                    scheduler_audit_error
+                ),
+                '',
+            ])
+        elif isinstance(scheduler_audit_summary, dict):
+            lines.extend([
+                '## Scheduler audit',
+                '',
+                '- Manifest relationship summary: '
+                '`pr_data/stability/stability_scheduler_audit_summary.json` '
+                '(`{}`).'.format(
+                    scheduler_audit_summary.get('status', 'unknown')
+                ),
+                '',
+            ])
+        stability_plot_error = summary.get('plot_error')
+        stability_plot_paths = summary.get('plot_paths', [])
+        if stability_plot_error:
+            lines.extend([
+                '## Stability figures',
+                '',
+                '- Final reporting-only stability plots were not generated: '
+                '`{}`.'.format(stability_plot_error),
+                '',
+            ])
+        elif stability_plot_paths:
+            lines.extend([
+                '## Stability figures',
+                '',
+                '- Final reporting-only figures are stored under '
+                '`Plots/stability/`. They are derived from finalized raw '
+                'evidence and cannot change execution or model state.',
+            ])
+            for plot_path in stability_plot_paths:
+                lines.append(
+                    '- Plot: `{}`.'.format(
+                        os.path.relpath(plot_path, self.out_path)
+                    )
+                )
+            lines.append('')
+        with open(report_path, 'w', encoding='utf-8') as report_file:
+            report_file.write('\n'.join(lines))
+        print('<<controller>> exported stability-monitor run report to {}'.format(
+            report_path
+        ))
+        return report_path
+
+    def _finalize_auto_stability_monitor_reporting_artifacts(self):
+        '''Generate read-only monitor plots and report after raw exports.
+
+        The monitor route shares the final stability plot suite with
+        stability-only execution, but it does so only after all declared
+        conditions have completed and all reporting records are immutable.
+        Plot/report failures remain visible without retroactively changing
+        liquid handling, raw evidence, or the monitor-only execution result.
+        '''
+        summary = getattr(self, 'auto_stability_reporting_summary', None)
+        if not isinstance(summary, dict):
+            summary = {}
+            self.auto_stability_reporting_summary = summary
+        if self.robo_params.get('auto_plot_profile') != 'off':
+            try:
+                plot_paths = self._plot_auto_stability_reporting_artifacts()
+                if plot_paths:
+                    self._append_auto_plot_manifest(
+                        'final_stability_monitor', plot_paths
+                    )
+            except Exception as exc:
+                summary['plot_error'] = str(exc)
+                print(
+                    '<<controller warning>> final stability-monitor plot '
+                    'suite was not generated: {}'.format(exc)
+                )
+        try:
+            self._write_auto_stability_monitor_report()
+        except Exception as exc:
+            summary['report_error'] = str(exc)
+            self._record_auto_live_run_event(
+                'stability_monitor_report_failed', {'error': str(exc)}
+            )
+            print(
+                '<<controller warning>> stability-monitor report was not '
+                'generated: {}'.format(exc)
+            )
+
     def _write_auto_stability_monitor_plan(self):
         '''Write the validated fixed plan before a connection is created.'''
         stability_path = os.path.join(self.out_path, 'pr_data', 'stability')
@@ -35561,6 +35711,7 @@ class AutoStabilityMonitorContr(AutoContr):
                 '<<controller warning>> monitor-only stability reporting '
                 'exports were not generated: {}'.format(exc)
             )
+        self._finalize_auto_stability_monitor_reporting_artifacts()
         self._record_auto_live_run_transition(
             LIFECYCLE_FINALIZED,
             'stability_monitor_run_finalized',

@@ -4,6 +4,8 @@ from __future__ import print_function
 
 import ast
 import os
+import tempfile
+import textwrap
 import unittest
 
 
@@ -78,6 +80,114 @@ class Stage14G3MonitorControllerContractTests(unittest.TestCase):
         self.assertIn('g2d.download', loader)
         self.assertIn('build_stability_monitor_condition_manifest', loader)
         self.assertIn("'auto_preparation_mode', 'off'", loader)
+
+    def test_monitor_finalization_generates_only_reporting_artifacts(self):
+        source = _read_controller()
+        finalizer = _class_method_source(
+            source, 'AutoStabilityMonitorContr',
+            '_finalize_auto_stability_monitor_reporting_artifacts'
+        )
+        report_writer = _class_method_source(
+            source, 'AutoStabilityMonitorContr',
+            '_write_auto_stability_monitor_report'
+        )
+        runner = _class_method_source(
+            source, 'AutoStabilityMonitorContr', '_run_monitor_only'
+        )
+        self.assertIn("'auto_plot_profile'", finalizer)
+        self.assertIn("!= 'off'", finalizer)
+        self.assertIn('_plot_auto_stability_reporting_artifacts()', finalizer)
+        self.assertIn('_append_auto_plot_manifest(', finalizer)
+        self.assertIn('_write_auto_stability_monitor_report()', finalizer)
+        self.assertIn('Fixed-Condition Stability Monitor Run Report', report_writer)
+        self.assertIn('did not construct or update an optimizer', report_writer)
+        self.assertIn(
+            '_finalize_auto_stability_monitor_reporting_artifacts()', runner
+        )
+        for prohibited in (
+                'OptimizationModel(', 'initialize_optimizer(', 'model.update_'):
+            self.assertNotIn(prohibited, finalizer)
+            self.assertNotIn(prohibited, report_writer)
+
+    def test_monitor_report_is_target_free_and_plot_profile_is_honored(self):
+        source = _read_controller()
+        report_writer_source = _class_method_source(
+            source, 'AutoStabilityMonitorContr',
+            '_write_auto_stability_monitor_report'
+        )
+        finalizer_source = _class_method_source(
+            source, 'AutoStabilityMonitorContr',
+            '_finalize_auto_stability_monitor_reporting_artifacts'
+        )
+        namespace = {'os': os}
+        exec(textwrap.dedent(report_writer_source), namespace)
+        exec(textwrap.dedent(finalizer_source), namespace)
+        write_report = namespace['_write_auto_stability_monitor_report']
+        finalize = namespace[
+            '_finalize_auto_stability_monitor_reporting_artifacts'
+        ]
+
+        class Harness(object):
+            def __init__(self, directory, profile):
+                self.out_path = directory
+                self.robo_params = {
+                    'auto_plot_profile': profile,
+                    'auto_stability_mixing_mode': 'pipette_mix',
+                    'auto_stability_scan_schedule': 'each_completion',
+                    'auto_stability_observation_window_s': 300,
+                }
+                self.auto_stability_monitor_manifest = {
+                    'manifest_sha256': 'declared-manifest',
+                    'conditions': [{'condition_id': 'declared_control'}],
+                }
+                self.auto_stability_reporting_summary = {
+                    'trajectory_row_count': 3,
+                    'well_metric_count': 1,
+                    'eligible_well_count': 0,
+                    'scheduler_audit_summary': {
+                        'status': 'no_detected_manifest_violation'
+                    },
+                }
+                self.plot_calls = 0
+                self.manifest_calls = []
+
+            def _plot_auto_stability_reporting_artifacts(self):
+                self.plot_calls += 1
+                path = os.path.join(self.out_path, 'Plots', 'stability',
+                                    'monitor_final.png')
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as handle:
+                    handle.write('derived plot')
+                self.auto_stability_reporting_summary['plot_paths'] = [path]
+                return [path]
+
+            def _append_auto_plot_manifest(self, stage, paths):
+                self.manifest_calls.append((stage, list(paths)))
+
+            def _write_auto_stability_monitor_report(self):
+                return write_report(self)
+
+            def _record_auto_live_run_event(self, *args):
+                raise AssertionError('no failure event is expected')
+
+        with tempfile.TemporaryDirectory() as directory:
+            rendered = Harness(directory, 'final_only')
+            finalize(rendered)
+            report_path = os.path.join(directory, 'auto_run_report.md')
+            with open(report_path, encoding='utf-8') as handle:
+                report = handle.read()
+            self.assertEqual(1, rendered.plot_calls)
+            self.assertEqual('final_stability_monitor',
+                             rendered.manifest_calls[0][0])
+            self.assertIn('Fixed-Condition Stability Monitor Run Report', report)
+            self.assertIn('did not construct or update an optimizer', report)
+            self.assertIn('monitor_final.png', report)
+            self.assertNotIn('minimize predicted', report)
+
+            disabled = Harness(directory, 'off')
+            finalize(disabled)
+            self.assertEqual(0, disabled.plot_calls)
+            self.assertEqual([], disabled.manifest_calls)
 
 
 if __name__ == '__main__':

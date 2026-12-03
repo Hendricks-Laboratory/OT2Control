@@ -141,6 +141,7 @@ EVENT_TYPES = frozenset({
     'stability_monitor_run_started',
     'stability_monitor_condition_completed',
     'stability_monitor_reporting_failed',
+    'stability_monitor_report_failed',
     'stability_monitor_run_finalized',
     # Stage 13C records a targeted-mix intent before its Pi packet is sent.
     # An unacknowledged intent is deliberately terminal evidence, never a

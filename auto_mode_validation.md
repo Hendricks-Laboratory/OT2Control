@@ -2017,6 +2017,39 @@ contracts. A passing water run validates integration only; it does not select
 `H`, timing tolerance, signal bounds, spectral-QC thresholds, or a chemistry
 response version.
 
+**Stage 14G3B controlled water result (2026-12-03):**
+`DEBUGRTG_STAGE14G3B_MONITOR_WATER_3` completed normally with two explicit
+monitor-only conditions, two physical replicates per condition, four confirmed
+trigger transfers, four acknowledged targeted P300 mixes (5 cycles at 150 uL),
+and eight manifest-linked raw active-well scans. The normal aggregate and Pi
+exact source/tip preflights passed for both declared batches. The logical
+well-to-reader mapping was preserved as robot wells `E1:E4` to reader wells
+`A1:D1`; no condition was generated, retried, optimizer-selected, or used for
+model training. The monitor contract intentionally drained each condition's
+window before beginning the next, so the absence of a cross-batch scan union
+is expected and is not a scheduler claim.
+
+The saved Header configured a 300 s fixed observation window, not 30 minutes.
+All four water wells were correctly classified `low_signal` (blank-corrected
+reference peaks 0.006–0.012 against the configured 0.10 gate), and no false
+stability rate was emitted. Nine trajectory intervals were fully inside their
+respective windows; two boundary-spanning reader intervals were retained as
+raw audit evidence but correctly excluded from the metric. This validates
+monitor-route execution/provenance and low-signal failure behavior, not
+chemical stability or a final response parameter.
+
+Post-run review found a controller-only reporting gap: unlike the
+stability-only route, the monitor route exported CSV audits but did not honor
+`auto_plot_profile=final_only` by writing the existing final stability plot
+suite or a monitor-specific final report. The active Auto-RTG follow-up adds
+these read-only final outputs after monitor evidence is immutable, labels the
+report as fixed-condition/non-optimizing, and retains `off` as no-plot mode.
+It changes no robot, reader, packet, optimizer, source, or model behavior;
+Python 3.9 compilation, source-level route-isolation checks, a report-rendering
+harness, and the full 584-test hardware-free suite passed with a
+noninteractive plotting backend. No additional physical water run is required
+solely to validate this post-run reporting correction.
+
 **Evidence required:**
 
 - replicate trajectories spanning the practical range from stable to visibly
