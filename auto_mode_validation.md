@@ -5527,6 +5527,18 @@ defined reliably for the chemistry; the present historic data had no
 unambiguous FWHM values. Conditions that fail this gate must remain visible in
 reports but must not train or guide a stability optimizer.
 
+**Spectral-evolution review artifacts:** finalized stability reports now also
+write one paired GIF per observed well under
+`Plots/stability/spectral_evidence/animations/`. The left panel cumulatively
+overlays observed blank-corrected spectra in scan order; the right panel shows
+the current spectrum minus that well's first observed scan. Difference values
+are computed only at exactly shared reader wavelengths—never by interpolation
+or resampling. Each frame identifies raw scan ID, elapsed time, and
+decision-eligible versus audit-only status. The adjacent
+`stability_spectral_animation_frames.csv` maps every frame to its raw evidence.
+These artifacts are review-only and are failure-isolated at the controller's
+post-run plotting boundary.
+
 ---
 
 # End of Auto Mode Validation Notes

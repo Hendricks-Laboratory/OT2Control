@@ -173,6 +173,9 @@ from auto_stability_plotting import (
     write_stability_plot_suite,
     write_stability_spectral_evidence_plot_suite,
 )
+from auto_stability_spectral_animation import (
+    write_stability_spectral_animation_suite,
+)
 from auto_stability_spectral_evidence import (
     build_raw_spectral_evidence_records,
 )
@@ -29370,6 +29373,18 @@ class AutoContr(Controller):
         output_paths.extend(write_stability_spectral_evidence_plot_suite(
             summary['records'], plot_dir
         ))
+        # The animation suite is a best-effort post-run review convenience.
+        # A GIF encoder failure must never obscure the completed-run records,
+        # static plots, or model/robot outcome.
+        try:
+            output_paths.extend(write_stability_spectral_animation_suite(
+                summary['records'], plot_dir
+            ))
+        except Exception as exc:
+            print(
+                '<<controller warning>> stability spectral animations were '
+                'not generated: {}'.format(exc)
+            )
         # Stage 14F3 is likewise a final, pure reporting layer. It consumes
         # finalized reporting rows only and cannot schedule robot or reader
         # work, alter frozen evidence, or change any optimizer decision.
