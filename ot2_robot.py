@@ -1129,7 +1129,11 @@ class OT2Robot():
     # preflight support.  The
     # Lab-PC must reject an earlier snapshot before a stability batch starts,
     # rather than discovering the missing preflight only after setup.
-    AUTO_MAIN_PROTOCOL_VERSION = 'auto-main-state-v11'
+    # The base Auto-main snapshot contract remains v10.  Pre-trigger mixing
+    # is optional and is negotiated through its separately versioned
+    # capability field below, so an ordinary Auto controller that only needs
+    # the validated v10 base contract remains compatible.
+    AUTO_MAIN_PROTOCOL_VERSION = 'auto-main-state-v10'
     AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION = (
         'auto-pretrigger-well-mix-v2'
     )
@@ -2543,6 +2547,15 @@ class OT2Robot():
             getattr(pipette, 'max_volume', None),
             'pre-trigger well mix pipette maximum volume', minimum=1e-12
         )
+        configured_pipette_size_uL = self._preflight_number(
+            pipette_details.get('size'),
+            'pre-trigger well mix configured pipette size', minimum=1e-12
+        )
+        if abs(configured_pipette_size_uL - pipette_max_volume_uL) > 1e-9:
+            raise ValueError(
+                'pre-trigger well mix pipette configuration disagrees with '
+                'the loaded instrument capacity.'
+            )
         if not math.isclose(
                 pipette_max_volume_uL,
                 self.AUTO_COMPLETED_WELL_MIX_REQUIRED_PIPETTE_VOLUME_UL,
@@ -5434,11 +5447,7 @@ class OT2Robot():
                 self.AUTO_MIX_CALIBRATION_PROTOCOL_VERSION
             ),
             'auto_pretrigger_well_mix_protocol_version': (
-                getattr(
-                    self,
-                    'AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION',
-                    'auto-pretrigger-well-mix-v2'
-                )
+                self.AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION
             ),
             'tare_calibration_id': self.TARE_CALIBRATION_ID,
             'tare_calibration_g': dict(self.TARE_CALIBRATION_G),

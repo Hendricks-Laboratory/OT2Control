@@ -232,6 +232,17 @@ class AutoMainPretriggerWellMixTests(unittest.TestCase):
         self.assertEqual([], right.calls)
         self.assertEqual([], target.mix_calls)
 
+    def test_rejects_configured_p300_that_disagrees_with_loaded_capacity(self):
+        robot, target, right = self._robot()
+        right.max_volume = 20.0
+
+        with self.assertRaisesRegex(
+                ValueError, 'configuration disagrees with the loaded'):
+            robot._build_auto_pretrigger_well_mix_plan(self._request())
+
+        self.assertEqual([], right.calls)
+        self.assertEqual([], target.mix_calls)
+
 
 if __name__ == '__main__':
     unittest.main()

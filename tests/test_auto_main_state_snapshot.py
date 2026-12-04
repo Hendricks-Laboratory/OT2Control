@@ -89,6 +89,9 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
             'AUTO_MIX_CALIBRATION_PROTOCOL_VERSION': _class_assignment_value(
                 self.class_node, 'AUTO_MIX_CALIBRATION_PROTOCOL_VERSION'
             ),
+            'AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION': _class_assignment_value(
+                self.class_node, 'AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION'
+            ),
             'TARE_CALIBRATION_ID': _class_assignment_value(
                 self.class_node, 'TARE_CALIBRATION_ID'
             ),
@@ -105,7 +108,7 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
 
         self.assertEqual(1, snapshot['snapshot_schema_version'])
         self.assertEqual('Auto-main', snapshot['runtime_role'])
-        self.assertEqual('auto-main-state-v11', snapshot['protocol_version'])
+        self.assertEqual('auto-main-state-v10', snapshot['protocol_version'])
         self.assertEqual(
             'auto-mix-calibration-v4',
             snapshot['auto_mix_calibration_protocol_version']
