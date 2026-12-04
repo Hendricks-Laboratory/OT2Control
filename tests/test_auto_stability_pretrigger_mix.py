@@ -11,7 +11,7 @@ from auto_stability_pretrigger_mix import (
 
 def _request():
     return {
-        'schema_version': 1,
+        'schema_version': 2,
         'action_id': 'auto-stability-pretrigger-mix-001',
         'wellname': 'autowell0C1.0',
         'expected_deck_pos': 4,
@@ -20,6 +20,11 @@ def _request():
         'expected_plate_generation': 1,
         'trigger_chemical_name': 'sodium_borohydrideC6.25',
         'expected_well_volume_uL': 180.0,
+        'expected_prior_additions': [
+            {'chemical_name': 'WaterC1.0', 'volume_uL': 120.0},
+            {'chemical_name': 'silver_nitrateC0.375', 'volume_uL': 20.0},
+            {'chemical_name': 'potassium_bromideC0.01', 'volume_uL': 40.0},
+        ],
         'mix_volume_uL': 135.0,
         'cycle_count': 5,
     }
@@ -28,7 +33,7 @@ def _request():
 def _acknowledgement(request=None):
     request = request or _request()
     return {
-        'schema_version': 1,
+        'schema_version': 2,
         'record_type': 'auto_pretrigger_well_mixed',
         'action_id': request['action_id'],
         'accepted': True,
@@ -41,6 +46,7 @@ def _acknowledgement(request=None):
         'plate_generation': request['expected_plate_generation'],
         'pipette_arm': 'right',
         'expected_well_volume_uL': request['expected_well_volume_uL'],
+        'expected_prior_additions': request['expected_prior_additions'],
         'mix_volume_uL': request['mix_volume_uL'],
         'cycle_count': request['cycle_count'],
         'required_new_tips': 1,
@@ -74,12 +80,27 @@ class PretriggerMixWireContractTests(unittest.TestCase):
                 with self.assertRaises(AutoStabilityPretriggerMixContractError):
                     validate_pretrigger_mix_request(request)
 
+    def test_request_rejects_missing_wrong_or_trigger_containing_history(self):
+        for value in (
+                [],
+                [{'chemical_name': 'WaterC1.0', 'volume_uL': 179.0}],
+                [{'chemical_name': 'sodium_borohydrideC6.25',
+                  'volume_uL': 180.0}]):
+            request = _request()
+            request['expected_prior_additions'] = value
+            with self.subTest(value=value):
+                with self.assertRaises(AutoStabilityPretriggerMixContractError):
+                    validate_pretrigger_mix_request(request)
+
     def test_acknowledgement_must_preserve_identity_volume_and_time(self):
         request = _request()
         for field_name, value in (
                 ('wellname', 'autowell99C1.0'),
                 ('expected_well_volume_uL', 200.0),
                 ('mix_volume_uL', 120.0),
+                ('expected_prior_additions', [
+                    {'chemical_name': 'WaterC1.0', 'volume_uL': 180.0}
+                ]),
                 ('plate_generation', 2),
                 ('completed_at_utc', '2026-12-04T11:59:59+00:00')):
             acknowledgement = _acknowledgement(request)

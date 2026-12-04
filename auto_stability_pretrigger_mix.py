@@ -10,7 +10,8 @@ import datetime
 import math
 
 
-PRETRIGGER_MIX_SCHEMA_VERSION = 1
+PRETRIGGER_MIX_SCHEMA_VERSION = 2
+PRETRIGGER_MIX_PROTOCOL_VERSION = 'auto-pretrigger-well-mix-v2'
 PRETRIGGER_MIX_COMMAND = 'mix_auto_pretrigger_well'
 PRETRIGGER_MIX_ACKNOWLEDGEMENT = 'auto_pretrigger_well_mixed'
 PRETRIGGER_MIX_RECORD_TYPE = 'auto_pretrigger_well_mixed'
@@ -74,18 +75,46 @@ def _require_utc_timestamp(value, field_name):
     return timestamp.astimezone(datetime.timezone.utc)
 
 
+def _normalize_prior_additions(value, field_name):
+    '''Normalize exact ordered non-trigger additions for one physical well.'''
+    if not isinstance(value, list) or not value:
+        raise AutoStabilityPretriggerMixContractError(
+            '{} must be a non-empty ordered list.'.format(field_name)
+        )
+    normalized = []
+    for index, addition in enumerate(value):
+        if not isinstance(addition, dict) or set(addition) != {
+                'chemical_name', 'volume_uL'}:
+            raise AutoStabilityPretriggerMixContractError(
+                '{} entry {} has an invalid schema.'.format(field_name, index)
+            )
+        normalized.append({
+            'chemical_name': _require_nonempty_string(
+                addition['chemical_name'],
+                '{} entry {} chemical_name'.format(field_name, index)
+            ),
+            'volume_uL': _require_positive_finite_number(
+                addition['volume_uL'],
+                '{} entry {} volume_uL'.format(field_name, index)
+            )
+        })
+    return normalized
+
+
 def validate_pretrigger_mix_request(request):
     '''Normalize the exact one-well packet accepted by Auto-main.
 
     The Pi separately proves the trigger is absent and the verified well
-    volume equals ``expected_well_volume_uL`` before physical movement. This
-    packet itself never establishes t0 or a stability-active well.
+    history exactly equals ``expected_prior_additions`` before physical
+    movement. This packet itself never establishes t0 or a stability-active
+    well.
     '''
     required = {
         'schema_version', 'action_id', 'wellname', 'expected_deck_pos',
         'expected_loc', 'expected_plate_mapping_revision',
         'expected_plate_generation', 'trigger_chemical_name',
-        'expected_well_volume_uL', 'mix_volume_uL', 'cycle_count'
+        'expected_well_volume_uL', 'expected_prior_additions',
+        'mix_volume_uL', 'cycle_count'
     }
     if not isinstance(request, dict) or set(request) != required:
         raise AutoStabilityPretriggerMixContractError(
@@ -119,6 +148,9 @@ def validate_pretrigger_mix_request(request):
         'expected_well_volume_uL': _require_positive_finite_number(
             request['expected_well_volume_uL'], 'expected_well_volume_uL'
         ),
+        'expected_prior_additions': _normalize_prior_additions(
+            request['expected_prior_additions'], 'expected_prior_additions'
+        ),
         'mix_volume_uL': _require_positive_finite_number(
             request['mix_volume_uL'], 'mix_volume_uL'
         ),
@@ -150,6 +182,24 @@ def validate_pretrigger_mix_request(request):
             'Pre-trigger stability-mix volume exceeds the conservative '
             'fraction of the verified pre-trigger well volume.'
         )
+    if any(
+            addition['chemical_name'] == normalized['trigger_chemical_name']
+            for addition in normalized['expected_prior_additions']):
+        raise AutoStabilityPretriggerMixContractError(
+            'Pre-trigger stability-mix prior additions already contain the '
+            'trigger reagent.'
+        )
+    prior_volume_uL = sum(
+        addition['volume_uL']
+        for addition in normalized['expected_prior_additions']
+    )
+    if not math.isclose(
+            prior_volume_uL, normalized['expected_well_volume_uL'],
+            rel_tol=0, abs_tol=1e-6):
+        raise AutoStabilityPretriggerMixContractError(
+            'Pre-trigger stability-mix prior additions do not sum to the '
+            'expected pre-trigger well volume.'
+        )
     return normalized
 
 
@@ -160,7 +210,8 @@ def validate_pretrigger_mix_acknowledgement(acknowledgement, request):
         'schema_version', 'record_type', 'action_id', 'accepted', 'message',
         'wellname', 'expected_deck_pos', 'expected_loc',
         'trigger_chemical_name', 'plate_mapping_revision', 'plate_generation',
-        'pipette_arm', 'expected_well_volume_uL', 'mix_volume_uL',
+        'pipette_arm', 'expected_well_volume_uL', 'expected_prior_additions',
+        'mix_volume_uL',
         'cycle_count', 'required_new_tips', 'available_new_tips', 'tip_policy',
         'physical_execution_started', 'started_at_utc', 'completed_at_utc'
     }
@@ -197,6 +248,15 @@ def validate_pretrigger_mix_acknowledgement(acknowledgement, request):
         raise AutoStabilityPretriggerMixContractError(
             'Pre-trigger stability-mix acknowledgement plate identity does not '
             'match the request.'
+        )
+    received_prior_additions = _normalize_prior_additions(
+        acknowledgement['expected_prior_additions'],
+        'acknowledgement.expected_prior_additions'
+    )
+    if received_prior_additions != request['expected_prior_additions']:
+        raise AutoStabilityPretriggerMixContractError(
+            'Pre-trigger stability-mix acknowledgement prior additions do '
+            'not match the request.'
         )
     acknowledged_well_volume = acknowledgement['expected_well_volume_uL']
     if acknowledged_well_volume is not None:

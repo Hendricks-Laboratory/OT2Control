@@ -164,6 +164,7 @@ from auto_stability_pretrigger_mix import (
     PRETRIGGER_MIX_COMMAND,
     PRETRIGGER_MIX_DEFAULT_CYCLE_COUNT,
     PRETRIGGER_MIX_DEFAULT_VOLUME_UL,
+    PRETRIGGER_MIX_PROTOCOL_VERSION,
     validate_pretrigger_mix_acknowledgement,
     validate_pretrigger_mix_request,
 )
@@ -6305,14 +6306,165 @@ class AutoContr(Controller):
         # packet. This read-only mapping check happens before any pre-mix
         # packet, while the trigger remains absent from the physical well.
         self._get_auto_stability_reader_locations([wellname])
+        expected_prior_additions = (
+            self._get_auto_stability_pretrigger_prior_additions(
+                self.rxn_df,
+                wellname,
+                chemical_name,
+                expected_well_volume_uL,
+            )
+        )
         request = self._build_auto_stability_pretrigger_mix_request(
             wellname=wellname,
             trigger_chemical_name=chemical_name,
             expected_well_volume_uL=expected_well_volume_uL,
+            expected_prior_additions=expected_prior_additions,
             mix_volume_uL=PRETRIGGER_MIX_DEFAULT_VOLUME_UL,
             cycle_count=PRETRIGGER_MIX_DEFAULT_CYCLE_COUNT,
         )
         return self._request_auto_stability_pretrigger_mix(request)
+
+    def _get_auto_stability_pretrigger_prior_additions(
+            self, rxn_df, wellname, trigger_chemical_name,
+            expected_well_volume_uL):
+        '''Return the exact ordered additions physically present before trigger.
+
+        The Auto-main handler compares this list with its own physical target
+        history before moving a pipette.  Build it from the same dataframe
+        order and artifact-cleaned volumes used by ``_send_transfer_command``;
+        reject any positive transfer after the trigger while still on the
+        controller side, before the first batch liquid-handling command.
+        '''
+        if not isinstance(rxn_df, pd.DataFrame):
+            raise ValueError(
+                'Pre-trigger stability mixing requires a constructed protocol '
+                'dataframe.'
+            )
+        normalized_wellname = str(wellname).strip()
+        if normalized_wellname not in self._products:
+            raise ValueError(
+                'Pre-trigger stability mixing has an unknown Auto product '
+                'well {}.'.format(normalized_wellname)
+            )
+        normalized_trigger_chemical_name = str(
+            trigger_chemical_name
+        ).strip()
+        if not normalized_trigger_chemical_name:
+            raise ValueError(
+                'Pre-trigger stability mixing requires the exact trigger '
+                'chemical_name.'
+            )
+        try:
+            expected_well_volume_uL = float(expected_well_volume_uL)
+        except (TypeError, ValueError):
+            raise ValueError(
+                'Pre-trigger stability mixing has an invalid expected '
+                'pre-trigger well volume for {}.'.format(normalized_wellname)
+            )
+        if not math.isfinite(expected_well_volume_uL) or \
+                expected_well_volume_uL <= 0.0:
+            raise ValueError(
+                'Pre-trigger stability mixing has a nonpositive expected '
+                'pre-trigger well volume for {}.'.format(normalized_wellname)
+            )
+
+        trigger_reagent = canonical_reagent_name(
+            self.robo_params.get('auto_stability_trigger_reagent')
+        ).lower()
+        if not trigger_reagent:
+            raise ValueError(
+                'Pre-trigger stability mixing requires a configured trigger '
+                'reagent.'
+            )
+        trigger_indexes = []
+        for dataframe_index, row in rxn_df.iterrows():
+            if str(row.get('op', '')).strip().lower() != 'transfer':
+                continue
+            reagent = canonical_reagent_name(row.get('reagent', '')).lower()
+            if reagent == trigger_reagent:
+                trigger_indexes.append(dataframe_index)
+        if len(trigger_indexes) != 1:
+            raise ValueError(
+                'Pre-trigger stability mixing requires exactly one trigger '
+                'transfer row, found {}.'.format(len(trigger_indexes))
+            )
+        trigger_index = trigger_indexes[0]
+        actual_trigger_chemical_name = str(
+            rxn_df.loc[trigger_index].get('chemical_name', '')
+        ).strip()
+        if actual_trigger_chemical_name != normalized_trigger_chemical_name:
+            raise ValueError(
+                'Pre-trigger stability mixing trigger chemical identity does '
+                'not match the constructed transfer row.'
+            )
+
+        prior_additions = []
+        trigger_seen = False
+        for dataframe_index, row in rxn_df.iterrows():
+            if str(row.get('op', '')).strip().lower() != 'transfer':
+                continue
+            raw_volume_uL = pd.to_numeric(
+                pd.Series([row.get(normalized_wellname)]), errors='coerce'
+            ).fillna(0.0).iloc[0]
+            try:
+                raw_volume_uL = float(raw_volume_uL)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    'Pre-trigger stability mixing has a nonnumeric transfer '
+                    'volume for {}.'.format(normalized_wellname)
+                )
+            if not math.isfinite(raw_volume_uL) or raw_volume_uL < -1e-9:
+                raise ValueError(
+                    'Pre-trigger stability mixing has an invalid transfer '
+                    'volume for {}.'.format(normalized_wellname)
+                )
+            if math.isclose(raw_volume_uL, 0.0, rel_tol=0, abs_tol=1e-9):
+                continue
+            volume_uL = self._round_transfer_volume(raw_volume_uL)
+            if dataframe_index == trigger_index:
+                trigger_seen = True
+                continue
+            chemical_name = str(row.get('chemical_name', '')).strip()
+            if not chemical_name:
+                raise ValueError(
+                    'Pre-trigger stability mixing found a positive transfer '
+                    'without chemical_name for {}.'.format(normalized_wellname)
+                )
+            if not trigger_seen:
+                prior_additions.append({
+                    'chemical_name': chemical_name,
+                    'volume_uL': volume_uL,
+                })
+            else:
+                raise ValueError(
+                    'Pre-trigger stability mixing requires the trigger to be '
+                    'the final positive transfer for {}. Move {} before the '
+                    'trigger transfer.'.format(normalized_wellname, chemical_name)
+                )
+        if not trigger_seen:
+            raise ValueError(
+                'Pre-trigger stability mixing found no positive trigger '
+                'transfer for {}.'.format(normalized_wellname)
+            )
+        if not prior_additions:
+            raise ValueError(
+                'Pre-trigger stability mixing requires one or more prior '
+                'additions for {}.'.format(normalized_wellname)
+            )
+        prior_volume_uL = sum(
+            addition['volume_uL'] for addition in prior_additions
+        )
+        if not math.isclose(
+                prior_volume_uL, expected_well_volume_uL,
+                rel_tol=0, abs_tol=1e-6):
+            raise ValueError(
+                'Pre-trigger stability mixing additions for {} sum to {} uL, '
+                'not the expected {} uL.'.format(
+                    normalized_wellname, prior_volume_uL,
+                    expected_well_volume_uL
+                )
+            )
+        return prior_additions
 
     def _record_auto_stability_trigger_dispatch(
             self, row, transfer_steps, command_id):
@@ -6819,11 +6971,22 @@ class AutoContr(Controller):
                 'auto_stability_pretrigger_mixing_mode=off or deploy the '
                 'paired Auto-main capability.'.format(PRETRIGGER_MIX_COMMAND)
             )
+        if snapshot.get('auto_pretrigger_well_mix_protocol_version') != \
+                PRETRIGGER_MIX_PROTOCOL_VERSION:
+            raise RuntimeError(
+                'Pre-trigger stability mixing requires Pi protocol version '
+                '{}; the validated Auto-main snapshot reports {!r}. Update '
+                'the paired Auto-main branch before beginning a stability '
+                'batch.'.format(
+                    PRETRIGGER_MIX_PROTOCOL_VERSION,
+                    snapshot.get('auto_pretrigger_well_mix_protocol_version')
+                )
+            )
         return snapshot
 
     def _build_auto_stability_pretrigger_mix_request(
             self, wellname, trigger_chemical_name, expected_well_volume_uL,
-            mix_volume_uL, cycle_count):
+            expected_prior_additions, mix_volume_uL, cycle_count):
         '''Build a pre-trigger mix request; this does not dispatch or set t0.'''
         snapshot = self._require_auto_main_pretrigger_mix_capability()
         journal = getattr(self, 'auto_live_run_journal', None)
@@ -6848,7 +7011,7 @@ class AutoContr(Controller):
                 'location for {}.'.format(normalized_wellname)
             )
         request = {
-            'schema_version': 1,
+            'schema_version': 2,
             'action_id': 'auto-stability-pretrigger-mix-{}'.format(
                 uuid.uuid4().hex
             ),
@@ -6863,6 +7026,7 @@ class AutoContr(Controller):
             'expected_plate_generation': int(snapshot['plate_generation']),
             'trigger_chemical_name': str(trigger_chemical_name).strip(),
             'expected_well_volume_uL': expected_well_volume_uL,
+            'expected_prior_additions': copy.deepcopy(expected_prior_additions),
             'mix_volume_uL': mix_volume_uL,
             'cycle_count': cycle_count,
         }
@@ -9054,6 +9218,16 @@ class AutoContr(Controller):
                         'Pre-trigger targeted-mix preflight has no positive '
                         'pre-trigger volume for {}.'.format(wellname)
                     )
+                # Reject a workflow that would add anything after the trigger
+                # before the Pi receives any liquid-handling command.  The
+                # same exact ordered list is later echoed in the per-well
+                # pre-trigger mix packet and compared with physical history.
+                self._get_auto_stability_pretrigger_prior_additions(
+                    rxn_df,
+                    str(wellname),
+                    chemical_name,
+                    pretrigger_well_volume_uL,
+                )
                 targeted_mix_plan.append({
                     'phase': 'pretrigger',
                     'wellname': str(wellname),
