@@ -165,10 +165,7 @@ class AutoStabilityPlottingTests(unittest.TestCase):
             relative_paths = {
                 os.path.relpath(path, directory) for path in paths
             }
-            self.assertEqual(7, len(paths))
-            self.assertIn(
-                'stability_per_well_trajectories_final.png', relative_paths
-            )
+            self.assertEqual(5, len(paths))
             self.assertIn(
                 os.path.join(
                     'well_trajectories',
@@ -193,7 +190,7 @@ class AutoStabilityPlottingTests(unittest.TestCase):
             self.assertIn(
                 os.path.join(
                     'scan_membership',
-                    'stability_raw_scan_membership_final.png',
+                    'stability_raw_scan_membership_page_01_final.png',
                 ),
                 relative_paths,
             )
@@ -208,6 +205,34 @@ class AutoStabilityPlottingTests(unittest.TestCase):
                 os.path.isfile(path) and os.path.getsize(path) > 0
                 for path in paths
             ))
+
+    def test_membership_is_paginated_without_discarding_late_scans(self):
+        records = _records()
+        for index in range(3, 20):
+            records['timing_rows'].append({
+                'raw_scan_id': 'scan_{:03d}'.format(index),
+                'wellname': 'autowell0C1.0',
+                'observation_reason': 'cadenced_active_set',
+                'scan_started_at_utc': '2026-11-11T01:{:02d}:00+00:00'.format(
+                    index
+                ),
+            })
+        with tempfile.TemporaryDirectory() as directory:
+            paths = write_stability_plot_suite(
+                records, directory, decision_horizon_s=300,
+                maximum_window_s=1800,
+            )
+            relative_paths = {
+                os.path.relpath(path, directory) for path in paths
+            }
+            self.assertIn(os.path.join(
+                'scan_membership',
+                'stability_raw_scan_membership_page_01_final.png',
+            ), relative_paths)
+            self.assertIn(os.path.join(
+                'scan_membership',
+                'stability_raw_scan_membership_page_02_final.png',
+            ), relative_paths)
 
     def test_writer_rejects_an_impossible_evidence_window(self):
         with tempfile.TemporaryDirectory() as directory:

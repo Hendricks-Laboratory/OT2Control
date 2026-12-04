@@ -51,8 +51,8 @@ def _condition_label(row):
     batch = row.get('batch_number', '')
     reaction = row.get('reaction_number', '')
     if str(batch).strip() or str(reaction).strip():
-        return 'B{} C{}'.format(
-            str(batch).strip() or '?', str(reaction).strip() or '?'
+        return 'Condition {}\n(batch {})'.format(
+            str(reaction).strip() or '?', str(batch).strip() or '?'
         )
     return str(row.get('condition_id', '') or 'Condition')
 
@@ -264,11 +264,9 @@ def _plot_well_completeness_matrix(replicate_rows, records, output_dir):
     axis.set_xticklabels(['Final stability metric status'])
     axis.set_yticks(range(len(replicate_rows)))
     axis.set_yticklabels([
-        '{} — {}{}'.format(
-            _condition_label(row), row.get('wellname', ''),
-            (' ({})'.format(row.get('metric_qc_reason'))
-             if row.get('metric_qc_reason') else '')
-        ) for row in replicate_rows
+        '{} — {}'.format(_condition_label(row).replace('\n', ' '),
+                          row.get('wellname', ''))
+        for row in replicate_rows
     ], fontsize=8)
     for index, row in enumerate(replicate_rows):
         status = str(row.get('metric_status', '') or 'status_unavailable')
@@ -280,7 +278,7 @@ def _plot_well_completeness_matrix(replicate_rows, records, output_dir):
         'Per-well stability completeness and final QC status\n'
         'Full reasons are retained in stability_replicate_completeness.csv'
     )
-    figure.subplots_adjust(left=0.42)
+    figure.subplots_adjust(left=0.30)
     _add_debug_notice(figure, records, minimum_bottom=0.12)
     return [_save(figure, os.path.join(
         output_dir, 'replicate_completeness',

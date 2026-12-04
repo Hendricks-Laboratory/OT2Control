@@ -180,6 +180,7 @@ from auto_stability_dashboard import build_stability_dashboard_records
 from auto_stability_dashboard_plotting import (
     write_stability_dashboard_plot_suite,
 )
+from auto_stability_plot_review import write_stability_plot_review_bundle
 from auto_stability_scheduler_audit import (
     build_stability_scheduler_audit_summary,
 )
@@ -33410,6 +33411,25 @@ class AutoContr(Controller):
             output_paths.append(self._write_auto_stability_reporting_csv(
                 os.path.join(stability_path, filename), rows
             ))
+        plot_review_bundle_error = None
+        plot_review_bundle_path = None
+        try:
+            plot_review_bundle_path = write_stability_plot_review_bundle(
+                records,
+                os.path.join(
+                    stability_path, 'stability_plot_review_input.json'
+                ),
+            )
+            output_paths.append(plot_review_bundle_path)
+        except Exception as exc:
+            # A review bundle is a post-run convenience artifact. It must
+            # never obscure the established reporting CSVs or alter a
+            # completed physical run if serialization fails.
+            plot_review_bundle_error = str(exc)
+            print(
+                '<<controller warning>> stability plot review input was not '
+                'generated: {}'.format(exc)
+            )
         scheduler_audit_error = None
         scheduler_audit_summary = None
         try:
@@ -33472,6 +33492,8 @@ class AutoContr(Controller):
                 snapshot_integrity_audit_summary
             ),
             'snapshot_integrity_audit_error': snapshot_integrity_audit_error,
+            'plot_review_bundle_path': plot_review_bundle_path,
+            'plot_review_bundle_error': plot_review_bundle_error,
             'records': records,
         }
         print(

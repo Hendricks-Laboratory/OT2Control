@@ -178,6 +178,37 @@ class AutoStabilitySpectralEvidenceTests(unittest.TestCase):
                 for path in paths
             ))
 
+    def test_all_undefined_fwhm_values_produce_one_availability_summary(self):
+        ambiguous = {
+            scan_id: {
+                wellname: {'spectrum_by_wavelength_nm': {
+                    500.0: 0.0, 510.0: 0.8, 520.0: 0.3,
+                    530.0: 0.9, 540.0: 0.0,
+                }}
+                for wellname in ('well_a', 'well_b')
+            }
+            for scan_id in ('001', '002')
+        }
+        evidence = build_raw_spectral_evidence_records(
+            _manifest(), ambiguous, _trajectory_rows(),
+        )
+        records = {'raw_spectral_evidence': evidence}
+        with tempfile.TemporaryDirectory() as directory:
+            paths = write_stability_spectral_evidence_plot_suite(
+                records, directory
+            )
+            relative_paths = {
+                os.path.relpath(path, directory) for path in paths
+            }
+            self.assertIn(os.path.join(
+                'spectral_evidence', 'features',
+                'stability_fwhm_availability_final.png',
+            ), relative_paths)
+            self.assertNotIn(os.path.join(
+                'spectral_evidence', 'features',
+                'stability_fwhm_page_01_final.png',
+            ), relative_paths)
+
     def test_controller_keeps_observed_spectra_before_debug_substitution(self):
         source = CONTROLLER_PATH.read_text(encoding='utf-8')
         tree = ast.parse(source, filename=str(CONTROLLER_PATH))

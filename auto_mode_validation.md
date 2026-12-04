@@ -5472,4 +5472,61 @@ Only after that should the system be scaled to larger autonomous optimization ru
 
 ---
 
+## Stage 14H — Stability plot-suite remediation (implemented; offline validated)
+
+**Scope:** reporting only. No spreadsheet fields, controller execution order,
+robot movement, reader command, source/tip validation, scheduler policy,
+stability metric, GP behavior, or Auto-main packet was changed.
+
+**Implemented improvements:**
+
+- The final per-well trajectory atlas is now the single trajectory view; the
+  redundant legacy combined trajectory figure is no longer produced.
+- The condition loss-rate chart has one canonical output path rather than two
+  visually redundant copies.
+- Condition and batch labels use plain language (`Condition N`, `batch N`).
+- Scan-membership output is paginated at sixteen scans per page, preserving all
+  raw scan membership while avoiding an impractically tall figure.
+- Legends, shared axis labels, and spectral-provenance footers use reserved
+  layout bands to avoid collisions with panels and labels.
+- When no observed spectrum yields an unambiguous FWHM, a single availability
+  figure reports the count and recorded reasons. The renderer neither
+  interpolates nor invents a width.
+- A finalized run now writes
+  `pr_data/stability/stability_plot_review_input.json`. The offline renderer
+  `tools/render_stability_plot_review.py` reuses the same plot writers to make
+  review figures in a new directory without rerunning chemistry, a reader, or
+  a controller.
+
+**Evidence and verification:**
+
+- The immutable raw-reader evidence from
+  `RTG_019_STABILITY_MONITOR_1` was rerendered through the new review-bundle
+  path. The final set contained sixteen figures, including three readable
+  scan-membership pages and the honest FWHM availability summary.
+- Python 3.9 compilation, AST parsing/duplicate-method detection, and the
+  stability-focused offline test suite passed. Local testing is software-only;
+  it does not validate laboratory hardware or chemistry.
+
+**Remaining limitation:** the historic chemistry run demonstrates that the
+plot suite faithfully reports that run's saved evidence. It does not itself
+validate the scientific adequacy of a future optimization response or replace
+the planned monitor-only chemistry evidence needed to select that response.
+
+**Required follow-on before closed-loop stability selection:** the existing
+minimum/maximum reference-peak absorbance gate rejects blank, weak, and
+over-range signal, but it does not by itself establish that an accepted
+spectrum is nanocrystal-like. Before stability can determine a new recipe,
+add a condition-level nanocrystal spectral-admissibility gate with auditable
+per-well reasons. The gate should require a valid interior spectral peak,
+material-specific wavelength and prominence bounds, the existing amplitude
+range, and replicate consensus. Spectral similarity to a confirmed
+nanocrystal reference may be added once a suitable reference condition is
+selected. FWHM must remain descriptive rather than required until it is
+defined reliably for the chemistry; the present historic data had no
+unambiguous FWHM values. Conditions that fail this gate must remain visible in
+reports but must not train or guide a stability optimizer.
+
+---
+
 # End of Auto Mode Validation Notes

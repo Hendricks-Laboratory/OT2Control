@@ -18,8 +18,9 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, Normalize
 
 
-STABILITY_PLOT_SUITE_VERSION = 1
+STABILITY_PLOT_SUITE_VERSION = 2
 _ATLAS_WELLS_PER_PAGE = 6
+_SCAN_MEMBERSHIP_ROWS_PER_PAGE = 16
 
 
 def _finite_number(value):
@@ -215,8 +216,6 @@ def _well_label(wellname, metadata):
     parts = [str(wellname)]
     if metadata.get('batch_number') is not None:
         parts.append('batch {}'.format(metadata['batch_number']))
-    if metadata.get('condition_type'):
-        parts.append(str(metadata['condition_type']))
     if metadata.get('metric_status'):
         parts.append(str(metadata['metric_status']))
     return ' — '.join(parts)
@@ -269,19 +268,27 @@ def _plot_trajectory_atlas(plot_data, output_dir, decision_horizon_s,
                 )
         for axis in list(axes.flat)[len(wells):]:
             axis.set_visible(False)
+        for axis in axes.flat:
+            axis.set_xlabel('')
+        for axis in axes[0]:
+            axis.tick_params(labelbottom=False)
+        figure.text(0.5, 0.095, 'Seconds from trigger to scan start',
+                    ha='center', va='bottom', fontsize=9)
         handles, labels = axes.flat[0].get_legend_handles_labels()
         if handles:
             figure.legend(
                 handles, labels, loc='upper center', ncol=2, fontsize=8,
-                bbox_to_anchor=(0.5, 0.94),
+                bbox_to_anchor=(0.5, 0.93),
             )
         figure.suptitle(
             'Optical-stability well trajectories — page {}/{}'.format(
                 page_number, len(pages)
             ), fontsize=14, y=0.99,
         )
-        figure.subplots_adjust(top=0.82)
-        _add_debug_notice(figure, plot_data, minimum_bottom=0.16)
+        # Keep the shared legend in a dedicated band below the title.  The
+        # previous layout allowed it to overlap the top-middle panel title.
+        figure.subplots_adjust(top=0.76, bottom=0.24)
+        _add_debug_notice(figure, plot_data, minimum_bottom=0.24)
         path = os.path.join(
             output_dir, 'well_trajectories',
             'stability_well_trajectories_page_{:02d}_final.png'.format(
@@ -290,45 +297,6 @@ def _plot_trajectory_atlas(plot_data, output_dir, decision_horizon_s,
         )
         paths.append(_save(figure, path))
     return paths
-
-
-def _plot_legacy_trajectory_overview(plot_data, output_dir):
-    '''Retain the established one-file trajectory overview for compatibility.'''
-    plotted_wells = [
-        wellname for wellname in plot_data['wellnames']
-        if plot_data['trajectories_by_well'].get(wellname)
-    ]
-    if not plotted_wells:
-        return []
-    figure, axis = plt.subplots(figsize=(11, 6))
-    for wellname in plotted_wells:
-        rows = plot_data['trajectories_by_well'][wellname]
-        eligible = [row for row in rows if row.get('metric_eligible_interval')]
-        audit_only = [row for row in rows if not row.get('metric_eligible_interval')]
-        if eligible:
-            axis.plot(
-                [row['_elapsed_s'] for row in eligible],
-                [row['_absorbance'] for row in eligible],
-                marker='o', linewidth=1.2, markersize=3.5,
-                label=str(wellname),
-            )
-        if audit_only:
-            axis.scatter(
-                [row['_elapsed_s'] for row in audit_only],
-                [row['_absorbance'] for row in audit_only], marker='x',
-                color='0.35', s=24, zorder=3,
-            )
-    axis.set_title('Optical-stability trajectories (fixed per-well reference)')
-    axis.set_xlabel('Elapsed time from trigger to reader scan start (s)')
-    axis.set_ylabel('Blank-corrected absorbance')
-    axis.grid(alpha=0.25)
-    if len(plotted_wells) <= 16:
-        axis.legend(loc='best', fontsize=8)
-    _add_debug_notice(figure, plot_data)
-    return [_save(
-        figure,
-        os.path.join(output_dir, 'stability_per_well_trajectories_final.png'),
-    )]
 
 
 def _plot_condition_loss_rates(plot_data, output_dir):
@@ -347,9 +315,9 @@ def _plot_condition_loss_rates(plot_data, output_dir):
         _integer_or_none(row.get('reaction_number')) or 0,
     ))
     labels = [
-        'B{} C{}'.format(
-            _safe_title(row.get('batch_number'), '?'),
+        'Condition {}\n(batch {})'.format(
             _safe_title(row.get('reaction_number'), '?'),
+            _safe_title(row.get('batch_number'), '?'),
         ) for row in summaries
     ]
     values = [
@@ -380,27 +348,13 @@ def _plot_condition_loss_rates(plot_data, output_dir):
     )
     axis.grid(axis='y', alpha=0.25)
     _add_debug_notice(figure, plot_data)
-    paths = []
-    detailed_path = os.path.join(
-        output_dir, 'condition_summaries',
-        'stability_condition_loss_rate_final.png',
-    )
-    paths.append(_save(figure, detailed_path))
-
-    # Preserve the established Stage-12D filename for report compatibility.
-    figure, axis = plt.subplots(figsize=(max(8, len(values) * 1.4), 6))
-    axis.bar(positions, values, yerr=errors, capsize=4, color='#60a5fa')
-    axis.set_xticks(positions)
-    axis.set_xticklabels(labels, rotation=30, ha='right')
-    axis.set_ylabel('Post-peak absorbance loss rate (absorbance/s)')
-    axis.set_title('Condition-level optical-stability summary')
-    axis.grid(axis='y', alpha=0.25)
-    _add_debug_notice(figure, plot_data)
-    paths.append(_save(
+    return [_save(
         figure,
-        os.path.join(output_dir, 'stability_condition_loss_rate_final.png'),
-    ))
-    return paths
+        os.path.join(
+            output_dir, 'condition_summaries',
+            'stability_condition_loss_rate_final.png',
+        ),
+    )]
 
 
 def _plot_lifecycle_timeline(plot_data, output_dir):
@@ -460,23 +414,18 @@ def _plot_lifecycle_timeline(plot_data, output_dir):
             timestamp = _parse_utc(row.get('scan_started_at_utc'))
             if timestamp is None:
                 continue
+            scan_label = (
+                'decision-eligible raw scan'
+                if row.get('metric_eligible_interval')
+                else 'audit-only raw scan'
+            )
             axis.scatter(
                 [(timestamp - baseline).total_seconds()], [index], marker='|',
                 color=('#1f77b4' if row.get('metric_eligible_interval') else '0.4'),
                 s=120, zorder=2,
-                label=(
-                    'decision-eligible raw scan'
-                    if 'decision-eligible raw scan' not in shown
-                    and row.get('metric_eligible_interval') else (
-                        'audit-only raw scan'
-                        if 'audit-only raw scan' not in shown else None
-                    )
-                ),
+                label=scan_label if scan_label not in shown else None,
             )
-            shown.add(
-                'decision-eligible raw scan'
-                if row.get('metric_eligible_interval') else 'audit-only raw scan'
-            )
+            shown.add(scan_label)
     axis.set_yticks(range(len(plot_data['wellnames'])))
     axis.set_yticklabels(plot_data['wellnames'])
     axis.set_xlabel('Seconds from first trigger completion in this run')
@@ -484,7 +433,9 @@ def _plot_lifecycle_timeline(plot_data, output_dir):
     axis.grid(axis='x', alpha=0.25)
     handles, labels = axis.get_legend_handles_labels()
     if handles:
-        axis.legend(handles, labels, loc='best', fontsize=8)
+        axis.legend(handles, labels, loc='upper center', fontsize=8, ncol=3,
+                    bbox_to_anchor=(0.5, 1.18))
+        figure.subplots_adjust(top=0.78)
     _add_debug_notice(figure, plot_data, minimum_bottom=0.16)
     return [_save(
         figure,
@@ -523,34 +474,50 @@ def _plot_scan_membership(plot_data, output_dir):
         plt.get_cmap('tab10')((index - 1) % 10)
         for index in range(1, len(batches) + 1)
     ]
-    figure, axis = plt.subplots(
-        figsize=(max(8, len(wells) * 0.7 + 3), max(4, len(scans) * 0.65 + 2))
-    )
-    image = axis.imshow(matrix, aspect='auto', cmap=ListedColormap(colors),
-                         vmin=0, vmax=max(1, len(batches)))
-    del image
-    axis.set_xticks(range(len(wells)))
-    axis.set_xticklabels(wells, rotation=45, ha='right')
-    axis.set_yticks(range(len(scans)))
-    axis.set_yticklabels(row_labels, fontsize=8)
-    axis.set_xlabel('Physical reaction well')
-    axis.set_ylabel('Manifest-linked raw scan')
-    axis.set_title('Raw scan membership by well and batch')
-    for row_index, row in enumerate(matrix):
-        for column_index, value in enumerate(row):
-            if value:
-                axis.text(
-                    column_index, row_index, 'B{}'.format(batches[value - 1]),
-                    ha='center', va='center', fontsize=7,
-                )
-    _add_debug_notice(figure, plot_data, minimum_bottom=0.34)
-    return [_save(
-        figure,
-        os.path.join(
-            output_dir, 'scan_membership',
-            'stability_raw_scan_membership_final.png',
-        ),
-    )]
+    paths = []
+    matrix_pages = _chunks(matrix, _SCAN_MEMBERSHIP_ROWS_PER_PAGE)
+    label_pages = _chunks(row_labels, _SCAN_MEMBERSHIP_ROWS_PER_PAGE)
+    for page_number, (page_matrix, page_labels) in enumerate(
+            zip(matrix_pages, label_pages), 1):
+        figure, axis = plt.subplots(
+            figsize=(max(8, len(wells) * 0.7 + 3),
+                    max(4, len(page_matrix) * 0.50 + 2.4))
+        )
+        image = axis.imshow(
+            page_matrix, aspect='auto', cmap=ListedColormap(colors),
+            vmin=0, vmax=max(1, len(batches)),
+        )
+        del image
+        axis.set_xticks(range(len(wells)))
+        axis.set_xticklabels(wells, rotation=45, ha='right')
+        axis.set_yticks(range(len(page_matrix)))
+        axis.set_yticklabels(page_labels, fontsize=8)
+        axis.set_xlabel('Physical reaction well')
+        axis.set_ylabel('Manifest-linked raw scan')
+        axis.set_title(
+            'Raw scan membership by well and batch — page {}/{}'.format(
+                page_number, len(matrix_pages)
+            )
+        )
+        for row_index, row in enumerate(page_matrix):
+            for column_index, value in enumerate(row):
+                if value:
+                    axis.text(
+                        column_index, row_index,
+                        'Batch {}'.format(batches[value - 1]),
+                        ha='center', va='center', fontsize=7,
+                    )
+        _add_debug_notice(figure, plot_data, minimum_bottom=0.30)
+        paths.append(_save(
+            figure,
+            os.path.join(
+                output_dir, 'scan_membership',
+                'stability_raw_scan_membership_page_{:02d}_final.png'.format(
+                    page_number
+                ),
+            ),
+        ))
+    return paths
 
 
 def _plot_evidence_boundaries(plot_data, output_dir, decision_horizon_s,
@@ -564,12 +531,18 @@ def _plot_evidence_boundaries(plot_data, output_dir, decision_horizon_s,
     figure, axis = plt.subplots(
         figsize=(13, max(4, len(wells) * 0.55 + 2))
     )
+    has_extended_audit_window = (
+        decision_horizon_s is not None and maximum_window_s is not None and
+        maximum_window_s > decision_horizon_s + 1e-9
+    )
     if decision_horizon_s is not None:
         axis.axvspan(0, decision_horizon_s, color='#d1fae5', alpha=0.6,
-                    label='Frozen decision-evidence window')
+                    label=('Frozen decision-evidence window'
+                           if has_extended_audit_window else
+                           'Decision-evidence window'))
         axis.axvline(decision_horizon_s, color='#0f766e', linestyle='--',
                     linewidth=1.0)
-    if maximum_window_s is not None:
+    if maximum_window_s is not None and has_extended_audit_window:
         axis.axvline(maximum_window_s, color='#7c3aed', linestyle=':',
                     linewidth=1.2, label='Maximum observation window')
     for index, wellname in enumerate(wells):
@@ -593,7 +566,11 @@ def _plot_evidence_boundaries(plot_data, output_dir, decision_horizon_s,
     axis.set_yticks(range(len(wells)))
     axis.set_yticklabels(wells)
     axis.set_xlabel('Seconds from each well\'s own trigger completion')
-    axis.set_title('Frozen decision evidence versus extended audit observations')
+    axis.set_title(
+        'Frozen decision evidence versus extended audit observations'
+        if has_extended_audit_window else
+        'Decision-evidence coverage by well'
+    )
     axis.grid(axis='x', alpha=0.2)
     handles, labels = axis.get_legend_handles_labels()
     if handles:
@@ -642,7 +619,6 @@ def write_stability_plot_suite(records, output_dir, decision_horizon_s=None,
         if not os.path.isdir(directory):
             os.makedirs(directory)
     paths = []
-    paths.extend(_plot_legacy_trajectory_overview(plot_data, output_dir))
     paths.extend(_plot_trajectory_atlas(
         plot_data, output_dir, decision_horizon_s, maximum_window_s
     ))
@@ -731,12 +707,19 @@ def _spectral_well_label(wellname, rows):
     return ' — '.join(parts)
 
 
-def _add_observed_reader_notice(figure, plot_data):
-    figure.subplots_adjust(bottom=max(float(figure.subplotpars.bottom), 0.13))
+def _add_observed_reader_notice(figure, plot_data, footer_note=None):
+    '''Reserve a shared footer band for spectral provenance and shared labels.'''
+    minimum_bottom = 0.24 if footer_note else 0.13
+    figure.subplots_adjust(
+        bottom=max(float(figure.subplotpars.bottom), minimum_bottom)
+    )
     notice = 'Observed blank-corrected raw-reader spectra; solid = metric-eligible, dashed = audit-only.'
     if plot_data['debug_companion_active']:
         notice += ' DEBUG companion evidence was not used in these figures.'
-    figure.text(0.5, 0.02, notice, ha='center', va='bottom', fontsize=8)
+    figure.text(0.5, 0.025, notice, ha='center', va='bottom', fontsize=8)
+    if footer_note:
+        figure.text(0.5, 0.095, footer_note,
+                    ha='center', va='bottom', fontsize=8)
 
 
 def _add_spectral_window_boundaries(axis, plot_data):
@@ -778,7 +761,7 @@ def _plot_spectral_waterfall_atlas(plot_data, output_dir, normalized):
         else 'Observed blank-corrected spectral amplitude'
     )
     for page_number, page_wells in enumerate(_chunks(wells, _ATLAS_WELLS_PER_PAGE), 1):
-        figure, axes = plt.subplots(2, 3, figsize=(15, 8), squeeze=False)
+        figure, axes = plt.subplots(2, 3, figsize=(16, 8), squeeze=False)
         all_rows = [
             row for wellname in page_wells
             for row in plot_data['by_well'][wellname]
@@ -812,16 +795,25 @@ def _plot_spectral_waterfall_atlas(plot_data, output_dir, normalized):
             axis.grid(False)
         for axis in axes.flat[len(page_wells):]:
             axis.set_visible(False)
+        for axis in axes.flat:
+            axis.set_xlabel('')
+        for axis in axes[0]:
+            axis.tick_params(labelbottom=False)
         scalar_map = plt.cm.ScalarMappable(norm=normalizer, cmap=color_map)
         scalar_map.set_array([])
-        colorbar = figure.colorbar(
-            scalar_map, ax=list(axes.flat), shrink=0.78, pad=0.02
-        )
+        # Reserve a dedicated right-hand colorbar column.  Matplotlib's
+        # automatic ``ax=`` placement can otherwise place the colorbar label
+        # over the right-most spectral panel.
+        figure.subplots_adjust(right=0.84)
+        colorbar_axis = figure.add_axes([0.89, 0.29, 0.018, 0.50])
+        colorbar = figure.colorbar(scalar_map, cax=colorbar_axis)
         colorbar.set_label('Seconds from trigger to scan start')
         figure.suptitle(
             '{} (page {})'.format(title, page_number), fontsize=14
         )
-        _add_observed_reader_notice(figure, plot_data)
+        _add_observed_reader_notice(
+            figure, plot_data, footer_note='Wavelength (nm)'
+        )
         paths.append(_save(
             figure,
             os.path.join(
@@ -833,7 +825,7 @@ def _plot_spectral_waterfall_atlas(plot_data, output_dir, normalized):
 
 
 def _plot_spectral_feature_atlases(plot_data, output_dir):
-    '''Render one honest feature panel per feature type, leaving undefined blank.'''
+    '''Render observed spectral features without treating missing values as zero.'''
     paths = []
     wells = sorted(plot_data['by_well'], key=_well_sort_key)
     feature_specs = (
@@ -842,6 +834,53 @@ def _plot_spectral_feature_atlases(plot_data, output_dir):
         ('fwhm_nm', 'FWHM (nm)', 'stability_fwhm'),
     )
     for field_name, y_label, filename_prefix in feature_specs:
+        defined_rows = [
+            row for rows in plot_data['by_well'].values() for row in rows
+            if _finite_number(row.get(field_name)) is not None
+        ]
+        if field_name == 'fwhm_nm' and not defined_rows:
+            status_counts = {}
+            for rows in plot_data['by_well'].values():
+                for row in rows:
+                    status = str(row.get('fwhm_status', '')).strip()
+                    status_counts[status or 'status_unavailable'] = (
+                        status_counts.get(status or 'status_unavailable', 0) + 1
+                    )
+            total = sum(status_counts.values())
+            figure, axis = plt.subplots(figsize=(11, 5.5))
+            axis.axis('off')
+            summary_lines = [
+                'FWHM was not reported for this run.',
+                '',
+                '0 of {} observed spectral records had an unambiguous '
+                'single-peak, observed half-height width.'.format(total),
+                '',
+                'The conservative extractor does not interpolate or assign '
+                'a width when the global maximum is tied or multiple local '
+                'peaks are present.',
+                '',
+                'Recorded reasons:',
+            ]
+            for status, count in sorted(status_counts.items()):
+                summary_lines.append(
+                    '• {}: {}'.format(status.replace('_', ' '), count)
+                )
+            axis.text(0.05, 0.92, '\n'.join(summary_lines),
+                      ha='left', va='top', transform=axis.transAxes,
+                      fontsize=11, wrap=True)
+            figure.suptitle('Observed spectral FWHM availability', fontsize=14)
+            _add_observed_reader_notice(
+                figure, plot_data,
+                footer_note=None,
+            )
+            paths.append(_save(
+                figure,
+                os.path.join(
+                    output_dir, 'features',
+                    'stability_fwhm_availability_final.png',
+                ),
+            ))
+            continue
         for page_number, page_wells in enumerate(
                 _chunks(wells, _ATLAS_WELLS_PER_PAGE), 1):
             figure, axes = plt.subplots(2, 3, figsize=(15, 8), squeeze=False)
@@ -883,19 +922,24 @@ def _plot_spectral_feature_atlases(plot_data, output_dir):
                 axis.grid(False)
             for axis in axes.flat[len(page_wells):]:
                 axis.set_visible(False)
+            for axis in axes.flat:
+                axis.set_xlabel('')
+            for axis in axes[0]:
+                axis.tick_params(labelbottom=False)
             figure.suptitle(
                 'Observed spectral {} (page {})'.format(y_label, page_number),
                 fontsize=14,
             )
-            if (
+            _add_observed_reader_notice(
+                figure, plot_data,
+                footer_note=(
+                    'Seconds from trigger to scan start; dotted orange = '
+                    'decision horizon; dotted red = maximum observation window.'
+                ) if (
                     plot_data.get('decision_horizon_s') is not None
-                    or plot_data.get('maximum_window_s') is not None):
-                figure.text(
-                    0.5, 0.055,
-                    'Dotted orange = decision horizon; dotted red = maximum observation window.',
-                    ha='center', va='bottom', fontsize=8,
-                )
-            _add_observed_reader_notice(figure, plot_data)
+                    or plot_data.get('maximum_window_s') is not None
+                ) else None,
+            )
             paths.append(_save(
                 figure,
                 os.path.join(
