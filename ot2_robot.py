@@ -1125,10 +1125,14 @@ class OT2Robot():
     # Auto controller compatibility contract.  The controller verifies these
     # values before an Auto run proceeds, so it can stop before liquid handling
     # when the Pi is running an incompatible Auto-main revision or calibration.
-    # v10 guarantees schema-v2 targeted-mix tip preflight support.  The
+    # v11 guarantees schema-v3 pre-trigger/post-trigger targeted-mix tip
+    # preflight support.  The
     # Lab-PC must reject an earlier snapshot before a stability batch starts,
     # rather than discovering the missing preflight only after setup.
-    AUTO_MAIN_PROTOCOL_VERSION = 'auto-main-state-v10'
+    AUTO_MAIN_PROTOCOL_VERSION = 'auto-main-state-v11'
+    AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION = (
+        'auto-pretrigger-well-mix-v2'
+    )
     TARE_CALIBRATION_ID = 'ot2control_tube_tares_2026_07_v1'
     TARE_CALIBRATION_G = {
         'tube_2ml': 1.7,
@@ -1153,6 +1157,16 @@ class OT2Robot():
     AUTO_COMPLETED_WELL_MIX_MIN_VOLUME_UL = 5.0
     AUTO_COMPLETED_WELL_MIX_MAX_CYCLES = 10
     AUTO_COMPLETED_WELL_MIX_REQUIRED_PIPETTE_VOLUME_UL = 300.0
+
+    # Pre-trigger mixing has a distinct physical precondition: all declared
+    # non-trigger additions must be present, while the trigger itself must be
+    # absent. It uses the same reviewed P300/2 mm geometry as post-trigger
+    # mixing but a smaller aliquot to remain conservative at the pre-trigger
+    # working volume.
+    AUTO_PRETRIGGER_WELL_MIX_MAX_FRACTION = 0.75
+    AUTO_PRETRIGGER_WELL_MIX_MAX_VOLUME_UL = 135.0
+    AUTO_PRETRIGGER_WELL_MIX_MIN_VOLUME_UL = 5.0
+    AUTO_PRETRIGGER_WELL_MIX_MAX_CYCLES = 10
 
     # Supervised Stage 13G calibration is a fixed, calibration-only contract.
     # It is not a production stability setting and does not relax the normal
@@ -2220,6 +2234,51 @@ class OT2Robot():
             )
         )
 
+    def _execute_auto_pretrigger_well_mix_plan(self, plan):
+        '''Mix one verified pre-trigger well with a dedicated disposable tip.'''
+        pipette_details = self.pipettes[plan['pipette_arm']]
+        pipette = pipette_details['pipette']
+        target = plan['target']
+
+        if not plan['use_existing_clean_tip']:
+            if bool(pipette.has_tip):
+                pipette.drop_tip()
+            pipette_details['last_used'] = 'clean'
+            pipette.pick_up_tip()
+
+        pipette_details['last_used'] = plan['wellname']
+        self.protocol._commands.append(
+            'HEAD: {} : pre-trigger Auto mix started {} at {}:{} using {}uL x{}'
+            .format(
+                datetime.now(pytz.timezone('US/Pacific')).strftime(
+                    '%d-%b-%Y %H:%M:%S:%f'
+                ),
+                plan['wellname'], plan['expected_deck_pos'],
+                plan['expected_loc'], plan['mix_volume_uL'],
+                plan['cycle_count']
+            )
+        )
+        # Preserve the reviewed Stage-13 mix_targeted geometry exactly. If the
+        # liquid operation faults, do not issue any follow-on tip movement.
+        target.mix_targeted(
+            pipette, plan['mix_volume_uL'], plan['cycle_count']
+        )
+        if bool(pipette.has_tip):
+            pipette.drop_tip()
+        pipette.pick_up_tip()
+        pipette_details['last_used'] = 'clean'
+        self.protocol._commands.append(
+            'HEAD: {} : pre-trigger Auto mix completed {} at {}:{} using {}uL x{}'
+            .format(
+                datetime.now(pytz.timezone('US/Pacific')).strftime(
+                    '%d-%b-%Y %H:%M:%S:%f'
+                ),
+                plan['wellname'], plan['expected_deck_pos'],
+                plan['expected_loc'], plan['mix_volume_uL'],
+                plan['cycle_count']
+            )
+        )
+
     def _auto_completed_well_mix_response(self, request):
         '''Creates a JSON-safe acknowledgement shell for the targeted mix API.'''
         request = request if isinstance(request, dict) else {}
@@ -2237,6 +2296,314 @@ class OT2Robot():
                 getattr(self, 'plate_mapping_revision', 0)
             ),
             'plate_generation': int(getattr(self, 'plate_generation', 0)),
+            'pipette_arm': None,
+            'mix_volume_uL': None,
+            'cycle_count': None,
+            'required_new_tips': None,
+            'available_new_tips': None,
+            'tip_policy': 'dedicated_discarded',
+            'physical_execution_started': False,
+            'started_at_utc': None,
+            'completed_at_utc': None
+        }
+
+    def _normalize_auto_pretrigger_prior_additions(self, additions):
+        '''Normalize the exact ordered non-trigger additions for one Auto well.'''
+        if not isinstance(additions, list) or not additions:
+            raise ValueError(
+                'pre-trigger well mix requires ordered prior additions.'
+            )
+        normalized = []
+        for index, addition in enumerate(additions):
+            if not isinstance(addition, dict) or set(addition) != {
+                    'chemical_name', 'volume_uL'}:
+                raise ValueError(
+                    'pre-trigger prior addition {} has an invalid schema.'
+                    .format(index)
+                )
+            chemical_name = addition['chemical_name']
+            if not isinstance(chemical_name, str) or not chemical_name.strip():
+                raise ValueError(
+                    'pre-trigger prior addition {} has no chemical identity.'
+                    .format(index)
+                )
+            normalized.append({
+                'chemical_name': chemical_name.strip(),
+                'volume_uL': self._preflight_number(
+                    addition['volume_uL'],
+                    'pre-trigger prior addition {} volume'.format(index),
+                    minimum=1e-12
+                )
+            })
+        return normalized
+
+    def _validate_auto_pretrigger_well_mix_request(self, request):
+        '''Validate one pre-trigger Auto-well request without moving hardware.'''
+        required = {
+            'schema_version', 'action_id', 'wellname',
+            'expected_deck_pos', 'expected_loc',
+            'expected_plate_mapping_revision', 'expected_plate_generation',
+            'trigger_chemical_name', 'expected_well_volume_uL',
+            'expected_prior_additions', 'mix_volume_uL', 'cycle_count'
+        }
+        if not isinstance(request, dict) or set(request) != required:
+            raise ValueError('pre-trigger well mix request has an invalid schema.')
+        if request['schema_version'] != 2:
+            raise ValueError(
+                'pre-trigger well mix request uses an unsupported schema.'
+            )
+        for field_name in ('action_id', 'wellname', 'expected_loc',
+                           'trigger_chemical_name'):
+            if (not isinstance(request[field_name], str)
+                    or not request[field_name].strip()):
+                raise ValueError(
+                    'pre-trigger well mix {} is invalid.'.format(field_name)
+                )
+        if not request['wellname'].startswith('autowell'):
+            raise ValueError(
+                'pre-trigger well mix may address Auto product wells only.'
+            )
+        for field_name in ('expected_deck_pos',
+                           'expected_plate_mapping_revision',
+                           'expected_plate_generation', 'cycle_count'):
+            value = request[field_name]
+            if (isinstance(value, bool) or not isinstance(value, int)
+                    or value < 0):
+                raise ValueError(
+                    'pre-trigger well mix {} is invalid.'.format(field_name)
+                )
+        if request['expected_deck_pos'] not in (4, 7):
+            raise ValueError(
+                'pre-trigger well mix must target plate-reader deck position 4 or 7.'
+            )
+        if request['cycle_count'] < 1 or request['cycle_count'] > (
+                self.AUTO_PRETRIGGER_WELL_MIX_MAX_CYCLES):
+            raise ValueError(
+                'pre-trigger well mix cycle_count exceeds the Pi safety limit.'
+            )
+        expected_well_volume_uL = self._preflight_number(
+            request['expected_well_volume_uL'],
+            'pre-trigger expected well volume',
+            minimum=self.AUTO_PRETRIGGER_WELL_MIX_MIN_VOLUME_UL
+        )
+        mix_volume_uL = self._preflight_number(
+            request['mix_volume_uL'],
+            'pre-trigger well mix volume',
+            minimum=self.AUTO_PRETRIGGER_WELL_MIX_MIN_VOLUME_UL
+        )
+        if mix_volume_uL > self.AUTO_PRETRIGGER_WELL_MIX_MAX_VOLUME_UL + 1e-9:
+            raise ValueError(
+                'pre-trigger well mix volume exceeds the Pi safety limit.'
+            )
+        if mix_volume_uL > (
+                expected_well_volume_uL
+                * self.AUTO_PRETRIGGER_WELL_MIX_MAX_FRACTION + 1e-9):
+            raise ValueError(
+                'pre-trigger well mix volume exceeds the conservative fraction '
+                'of the expected well volume.'
+            )
+        prior_additions = self._normalize_auto_pretrigger_prior_additions(
+            request['expected_prior_additions']
+        )
+        trigger_chemical_name = request['trigger_chemical_name'].strip()
+        if any(addition['chemical_name'] == trigger_chemical_name
+               for addition in prior_additions):
+            raise ValueError(
+                'pre-trigger prior additions already include the trigger reagent.'
+            )
+        prior_volume_uL = sum(
+            addition['volume_uL'] for addition in prior_additions
+        )
+        if not math.isclose(
+                prior_volume_uL, expected_well_volume_uL,
+                rel_tol=0, abs_tol=1e-6):
+            raise ValueError(
+                'pre-trigger prior additions do not sum to the expected '
+                'pre-trigger well volume.'
+            )
+        return {
+            'schema_version': 2,
+            'action_id': request['action_id'].strip(),
+            'wellname': request['wellname'].strip(),
+            'expected_deck_pos': request['expected_deck_pos'],
+            'expected_loc': request['expected_loc'].strip().upper(),
+            'expected_plate_mapping_revision': (
+                request['expected_plate_mapping_revision']
+            ),
+            'expected_plate_generation': request['expected_plate_generation'],
+            'trigger_chemical_name': trigger_chemical_name,
+            'expected_well_volume_uL': expected_well_volume_uL,
+            'expected_prior_additions': prior_additions,
+            'mix_volume_uL': mix_volume_uL,
+            'cycle_count': request['cycle_count']
+        }
+
+    def _build_auto_pretrigger_well_mix_plan(self, request):
+        '''Build one no-motion plan that proves a well is ready before trigger.'''
+        normalized = self._validate_auto_pretrigger_well_mix_request(request)
+        if (normalized['expected_plate_mapping_revision']
+                != self.plate_mapping_revision):
+            raise ValueError(
+                'pre-trigger well mix plate mapping changed; do not mix.'
+            )
+        if normalized['expected_plate_generation'] != self.plate_generation:
+            raise ValueError(
+                'pre-trigger well mix plate generation changed; do not mix.'
+            )
+
+        target = self.containers.get(normalized['wellname'])
+        if target is None or not isinstance(target, Well96):
+            raise ValueError(
+                'pre-trigger well mix target is not a 96-well reaction well.'
+            )
+        if (str(getattr(target, 'name', '')) != normalized['wellname']
+                or int(getattr(target, 'deck_pos', -1))
+                != normalized['expected_deck_pos']
+                or str(getattr(target, 'loc', '')).upper()
+                != normalized['expected_loc']):
+            raise ValueError(
+                'pre-trigger well mix target no longer matches the expected well.'
+            )
+        if target.deck_pos not in (4, 7):
+            raise ValueError('pre-trigger well mix target is not on a plate reader.')
+        try:
+            target_labware = self.lab_deck[target.deck_pos]
+        except (IndexError, TypeError):
+            target_labware = None
+        if (target_labware is None
+                or getattr(target_labware, 'name', None)
+                not in ('platereader4', 'platereader7')):
+            raise ValueError('pre-trigger well mix target plate is not registered.')
+        if getattr(target_labware, 'labware', None) is not getattr(
+                target, 'labware', None
+        ):
+            raise ValueError(
+                'pre-trigger well mix target is not bound to its registered '
+                'plate-reader labware.'
+            )
+
+        history = getattr(target, 'history', None)
+        if not isinstance(history, list):
+            raise ValueError('pre-trigger well mix target has no transfer history.')
+        actual_additions = []
+        for entry in history:
+            if not isinstance(entry, tuple) or len(entry) != 3:
+                raise ValueError('pre-trigger well mix target history is invalid.')
+            volume_uL = self._preflight_number(
+                entry[2], 'pre-trigger well mix history volume'
+            )
+            if volume_uL > 0:
+                actual_additions.append({
+                    'chemical_name': str(entry[1]),
+                    'volume_uL': volume_uL
+                })
+        expected_additions = normalized['expected_prior_additions']
+        if len(actual_additions) != len(expected_additions):
+            raise ValueError(
+                'pre-trigger well mix prior additions do not match the '
+                'declared execution sequence.'
+            )
+        for index, (actual, expected) in enumerate(zip(
+                actual_additions, expected_additions)):
+            if actual['chemical_name'] != expected['chemical_name'] or not math.isclose(
+                    actual['volume_uL'], expected['volume_uL'],
+                    rel_tol=0, abs_tol=1e-6):
+                raise ValueError(
+                    'pre-trigger well mix prior addition {} does not match '
+                    'the declared execution sequence.'.format(index)
+                )
+        if any(addition['chemical_name'] == normalized['trigger_chemical_name']
+               for addition in actual_additions):
+            raise ValueError(
+                'pre-trigger well mix target already contains the trigger reagent.'
+            )
+        well_volume_uL = self._preflight_number(
+            getattr(target, 'vol', None), 'pre-trigger well mix target volume',
+            minimum=self.AUTO_PRETRIGGER_WELL_MIX_MIN_VOLUME_UL
+        )
+        if not math.isclose(
+                well_volume_uL, normalized['expected_well_volume_uL'],
+                rel_tol=0, abs_tol=1e-6):
+            raise ValueError(
+                'pre-trigger well mix target volume changed after preflight.'
+            )
+        pipette_arm = self._get_auto_completed_well_mix_p300_arm(
+            dict((arm, details['size']) for arm, details in
+                 self.pipettes.items())
+        )
+        pipette_details = self.pipettes[pipette_arm]
+        pipette = pipette_details.get('pipette')
+        if pipette is None or not hasattr(pipette, 'has_tip'):
+            raise ValueError('pre-trigger well mix pipette state is unavailable.')
+        pipette_min_volume_uL = self._preflight_number(
+            getattr(pipette, 'min_volume', None),
+            'pre-trigger well mix pipette minimum volume', minimum=1e-12
+        )
+        pipette_max_volume_uL = self._preflight_number(
+            getattr(pipette, 'max_volume', None),
+            'pre-trigger well mix pipette maximum volume', minimum=1e-12
+        )
+        if not math.isclose(
+                pipette_max_volume_uL,
+                self.AUTO_COMPLETED_WELL_MIX_REQUIRED_PIPETTE_VOLUME_UL,
+                rel_tol=0, abs_tol=1e-9):
+            raise ValueError('pre-trigger well mix requires a loaded P300 instrument.')
+        if normalized['mix_volume_uL'] < pipette_min_volume_uL - 1e-9:
+            raise ValueError(
+                'pre-trigger well mix volume is below the selected pipette '
+                'minimum volume.'
+            )
+        if normalized['mix_volume_uL'] > pipette_max_volume_uL + 1e-9:
+            raise ValueError('pre-trigger well mix volume exceeds pipette capacity.')
+
+        has_tip = bool(pipette.has_tip)
+        use_existing_clean_tip = (
+            has_tip and pipette_details.get('last_used') == 'clean'
+        )
+        required_new_tips = 1 + int(not use_existing_clean_tip)
+        available_new_tips = self._count_available_tips(
+            pipette, pipette_details.get('configured_tip_wells')
+        )
+        if available_new_tips < required_new_tips:
+            raise ValueError(
+                'pre-trigger well mix needs {} unused {} tip(s), but only {} '
+                'are available.'.format(
+                    required_new_tips, pipette_arm, available_new_tips
+                )
+            )
+        plan = dict(normalized)
+        plan.update({
+            'target': target,
+            'pipette_arm': pipette_arm,
+            'well_volume_uL': well_volume_uL,
+            'pipette_min_volume_uL': pipette_min_volume_uL,
+            'pipette_max_volume_uL': pipette_max_volume_uL,
+            'use_existing_clean_tip': use_existing_clean_tip,
+            'requires_fresh_mix_tip': not use_existing_clean_tip,
+            'required_new_tips': required_new_tips,
+            'available_new_tips': available_new_tips
+        })
+        return plan
+
+    def _auto_pretrigger_well_mix_response(self, request):
+        '''Create the no-motion acknowledgement shell for pre-trigger mixing.'''
+        request = request if isinstance(request, dict) else {}
+        return {
+            'schema_version': 2,
+            'record_type': 'auto_pretrigger_well_mixed',
+            'action_id': request.get('action_id'),
+            'accepted': False,
+            'message': '',
+            'wellname': request.get('wellname'),
+            'expected_deck_pos': request.get('expected_deck_pos'),
+            'expected_loc': request.get('expected_loc'),
+            'trigger_chemical_name': request.get('trigger_chemical_name'),
+            'plate_mapping_revision': int(
+                getattr(self, 'plate_mapping_revision', 0)
+            ),
+            'plate_generation': int(getattr(self, 'plate_generation', 0)),
+            'expected_well_volume_uL': request.get('expected_well_volume_uL'),
+            'expected_prior_additions': request.get('expected_prior_additions'),
             'pipette_arm': None,
             'mix_volume_uL': None,
             'cycle_count': None,
@@ -2848,7 +3215,7 @@ class OT2Robot():
         schema_version = request.get('schema_version')
         if schema_version == 1:
             required_keys = base_required_keys
-        elif schema_version == 2:
+        elif schema_version in (2, 3):
             required_keys = base_required_keys | {'targeted_mix_plan'}
         else:
             raise ValueError('transfer-plan request uses an unsupported schema.')
@@ -2948,45 +3315,47 @@ class OT2Robot():
             'reserve_volume_uL': reserve_volume_uL,
             'source_plan': normalized_sources
         }
-        if schema_version == 2:
+        if schema_version in (2, 3):
             normalized_request['targeted_mix_plan'] = (
                 self._validate_targeted_mix_preflight_plan(
-                    request['targeted_mix_plan'], normalized_sources
+                    request['targeted_mix_plan'], normalized_sources,
+                    schema_version
                 )
             )
         return normalized_request
 
-    def _validate_targeted_mix_preflight_plan(self, mix_plan, source_plan):
-        '''Validates future dedicated well-mix tip requirements without movement.
+    def _validate_targeted_mix_preflight_plan(
+            self, mix_plan, source_plan, schema_version):
+        '''Validate future dedicated-mix tips without touching live containers.
 
-        The normal Stage-4 source plan remains authoritative for transfer order.
-        A v2 plan may attach at most one requested dedicated mix immediately
-        after one exact trigger source-to-well transfer.  Physical well and
-        history checks remain in the future action handler immediately before
-        a real mix; this ghost preflight intentionally never requires a live
-        Auto well container to exist.
+        Schema v2 retains the original single post-trigger mix per trigger
+        transfer. Schema v3 adds exactly one pre-trigger and one post-trigger
+        action around each named trigger transfer. The physical history is
+        checked again immediately before either real mix.
         '''
         if not isinstance(mix_plan, list) or not mix_plan:
             raise ValueError('targeted_mix_plan must be a non-empty list.')
-        available_transfers = set()
+        available_transfers = {}
         for source_specification in source_plan:
             source_name = source_specification['source_chemical_name']
             for transfer_step in source_specification['transfer_steps']:
-                available_transfers.add((
-                    source_name,
-                    transfer_step['destination_name']
-                ))
+                key = (source_name, transfer_step['destination_name'])
+                if key in available_transfers:
+                    raise ValueError(
+                        'source plan repeats trigger transfer {} -> {}.'
+                        .format(source_name, transfer_step['destination_name'])
+                    )
+                available_transfers[key] = transfer_step['volume_uL']
 
         normalized_plan = []
-        seen_targets = set()
+        actions_by_target = {}
         for mix_index, mix_specification in enumerate(mix_plan):
             required_keys = {
-                'wellname',
-                'trigger_chemical_name',
-                'mix_volume_uL',
-                'cycle_count',
-                'expected_well_volume_uL'
+                'wellname', 'trigger_chemical_name', 'mix_volume_uL',
+                'cycle_count', 'expected_well_volume_uL'
             }
+            if schema_version == 3:
+                required_keys.add('phase')
             if (not isinstance(mix_specification, dict)
                     or set(mix_specification) != required_keys):
                 raise ValueError(
@@ -2995,9 +3364,7 @@ class OT2Robot():
                     )
                 )
             wellname = mix_specification['wellname']
-            trigger_chemical_name = mix_specification[
-                'trigger_chemical_name'
-            ]
+            trigger_chemical_name = mix_specification['trigger_chemical_name']
             if (not isinstance(wellname, str) or not wellname.startswith(
                     'autowell')):
                 raise ValueError(
@@ -3013,39 +3380,57 @@ class OT2Robot():
                 )
             trigger_chemical_name = trigger_chemical_name.strip()
             target_key = (trigger_chemical_name, wellname)
-            if target_key in seen_targets:
-                raise ValueError(
-                    'targeted_mix_plan repeats trigger transfer {} -> {}.'
-                    .format(trigger_chemical_name, wellname)
-                )
             if target_key not in available_transfers:
                 raise ValueError(
                     'targeted_mix_plan requires a missing trigger transfer '
                     '{} -> {}.'.format(trigger_chemical_name, wellname)
                 )
+            phase = 'posttrigger' if schema_version == 2 else (
+                str(mix_specification['phase']).strip().lower()
+            )
+            if phase not in ('pretrigger', 'posttrigger'):
+                raise ValueError(
+                    'targeted_mix_plan entry {} has an invalid phase.'.format(
+                        mix_index
+                    )
+                )
+            existing_phases = actions_by_target.setdefault(target_key, {})
+            if phase in existing_phases:
+                raise ValueError(
+                    'targeted_mix_plan repeats {} action for {} -> {}.'
+                    .format(phase, trigger_chemical_name, wellname)
+                )
+
             mix_volume_uL = self._preflight_number(
                 mix_specification['mix_volume_uL'],
-                'targeted mix volume for {}'.format(wellname),
+                '{} targeted mix volume for {}'.format(phase, wellname),
                 minimum=self.AUTO_COMPLETED_WELL_MIX_MIN_VOLUME_UL
             )
-            if (mix_volume_uL
-                    > self.AUTO_COMPLETED_WELL_MIX_MAX_VOLUME_UL + 1e-9):
+            max_volume_uL = (
+                self.AUTO_PRETRIGGER_WELL_MIX_MAX_VOLUME_UL
+                if phase == 'pretrigger' else
+                self.AUTO_COMPLETED_WELL_MIX_MAX_VOLUME_UL
+            )
+            max_fraction = (
+                self.AUTO_PRETRIGGER_WELL_MIX_MAX_FRACTION
+                if phase == 'pretrigger' else
+                self.AUTO_COMPLETED_WELL_MIX_MAX_FRACTION
+            )
+            if mix_volume_uL > max_volume_uL + 1e-9:
                 raise ValueError(
-                    'targeted mix volume for {} exceeds the Pi safety limit.'
-                    .format(wellname)
+                    '{} targeted mix volume for {} exceeds the Pi safety limit.'
+                    .format(phase, wellname)
                 )
             expected_well_volume_uL = self._preflight_number(
                 mix_specification['expected_well_volume_uL'],
-                'expected well volume for {}'.format(wellname),
+                '{} expected well volume for {}'.format(phase, wellname),
                 minimum=self.AUTO_COMPLETED_WELL_MIX_MIN_VOLUME_UL
             )
-            if mix_volume_uL > (
-                    expected_well_volume_uL
-                    * self.AUTO_COMPLETED_WELL_MIX_MAX_FRACTION + 1e-9):
+            if mix_volume_uL > expected_well_volume_uL * max_fraction + 1e-9:
                 raise ValueError(
-                    'targeted mix volume for {} exceeds the conservative '
-                    'fraction of its expected final well volume.'.format(
-                        wellname
+                    '{} targeted mix volume for {} exceeds the conservative '
+                    'fraction of its expected well volume.'.format(
+                        phase, wellname
                     )
                 )
             cycle_count = mix_specification['cycle_count']
@@ -3054,18 +3439,39 @@ class OT2Robot():
                     or cycle_count < 1
                     or cycle_count > self.AUTO_COMPLETED_WELL_MIX_MAX_CYCLES):
                 raise ValueError(
-                    'targeted mix cycle_count for {} is invalid.'.format(
-                        wellname
+                    '{} targeted mix cycle_count for {} is invalid.'.format(
+                        phase, wellname
                     )
                 )
-            seen_targets.add(target_key)
-            normalized_plan.append({
+            normalized = {
+                'phase': phase,
                 'wellname': wellname,
                 'trigger_chemical_name': trigger_chemical_name,
                 'mix_volume_uL': mix_volume_uL,
                 'cycle_count': cycle_count,
                 'expected_well_volume_uL': expected_well_volume_uL
-            })
+            }
+            existing_phases[phase] = normalized
+            normalized_plan.append(normalized)
+
+        for target_key, phases in actions_by_target.items():
+            if schema_version == 2:
+                continue
+            if set(phases) != {'pretrigger', 'posttrigger'}:
+                raise ValueError(
+                    'schema-v3 targeted_mix_plan requires both pretrigger and '
+                    'posttrigger actions for {} -> {}.'.format(*target_key)
+                )
+            trigger_volume_uL = available_transfers[target_key]
+            expected_pre_volume_uL = phases['pretrigger']['expected_well_volume_uL']
+            expected_post_volume_uL = phases['posttrigger']['expected_well_volume_uL']
+            if not math.isclose(
+                    expected_pre_volume_uL + trigger_volume_uL,
+                    expected_post_volume_uL, rel_tol=0, abs_tol=1e-6):
+                raise ValueError(
+                    'schema-v3 targeted-mix well volumes do not bracket the '
+                    'exact trigger transfer for {} -> {}.'.format(*target_key)
+                )
         return normalized_plan
 
     def _get_preflight_source_containers(self, source_name):
@@ -3278,10 +3684,49 @@ class OT2Robot():
                 mix_specification['trigger_chemical_name'],
                 mix_specification['wellname']
             )
-            pending_targeted_mixes[key] = dict(mix_specification)
+            pending_targeted_mixes.setdefault(key, {})[
+                mix_specification['phase']
+            ] = dict(mix_specification)
 
         deficits = []
         targeted_mix_requirements = []
+
+        def reserve_targeted_mix_tip(mix_specification):
+            '''Model one exact dedicated mix without touching the robot.'''
+            mix_arm = self._get_auto_completed_well_mix_p300_arm(
+                dict((name, state['size']) for name, state in
+                     tip_state.items())
+            )
+            mix_state = tip_state[mix_arm]
+            use_existing_clean_tip = (
+                mix_state['has_tip'] and mix_state['last_used'] == 'clean'
+            )
+            required_new_tips = 1 + int(not use_existing_clean_tip)
+            mix_state['required_new_tips'] += required_new_tips
+            # Both physical handlers discard their dedicated mix tip and
+            # restore a fresh clean tip before the next operation.
+            mix_state['has_tip'] = True
+            mix_state['last_used'] = 'clean'
+            requirement = {
+                'wellname': mix_specification['wellname'],
+                'trigger_chemical_name': mix_specification[
+                    'trigger_chemical_name'
+                ],
+                'pipette_arm': mix_arm,
+                'mix_volume_uL': mix_specification['mix_volume_uL'],
+                'cycle_count': mix_specification['cycle_count'],
+                'required_new_tips': required_new_tips
+            }
+            if mix_specification['phase'] == 'posttrigger':
+                # Preserve the schema-v2 audit key exactly for existing users.
+                requirement['post_mix_tip_policy'] = (
+                    'dedicated_discarded_with_clean_replacement'
+                )
+            else:
+                requirement['pre_mix_tip_policy'] = (
+                    'dedicated_discarded_with_clean_replacement'
+                )
+            targeted_mix_requirements.append(requirement)
         for source_specification in source_plan:
             source_name = source_specification['source_chemical_name']
             requires_cleaning = any(
@@ -3306,6 +3751,13 @@ class OT2Robot():
                         state['last_used'] = 'clean'
 
             for transfer_step in source_specification['transfer_steps']:
+                target_key = (
+                    source_name, transfer_step['destination_name']
+                )
+                actions = pending_targeted_mixes.pop(target_key, {})
+                pretrigger_mix = actions.get('pretrigger')
+                if pretrigger_mix is not None:
+                    reserve_targeted_mix_tip(pretrigger_mix)
                 arm = self._get_preferred_pipette_arm_for_sizes(
                     transfer_step['volume_uL'],
                     dict((name, state['size']) for name, state in
@@ -3322,44 +3774,9 @@ class OT2Robot():
                     })
                 tip_state[arm]['last_used'] = source_name
 
-                mix_specification = pending_targeted_mixes.pop(
-                    (source_name, transfer_step['destination_name']), None
-                )
-                if mix_specification is None:
-                    continue
-
-                # Match the exact P300 requirement enforced by the Pi action
-                # handler. This is intentionally independent of the trigger
-                # transfer's metering pipette: a mix is not a reagent dose.
-                mix_arm = self._get_auto_completed_well_mix_p300_arm(
-                    dict((name, state['size']) for name, state in
-                         tip_state.items())
-                )
-                mix_state = tip_state[mix_arm]
-                use_existing_clean_tip = (
-                    mix_state['has_tip']
-                    and mix_state['last_used'] == 'clean'
-                )
-                required_new_tips = 1 + int(not use_existing_clean_tip)
-                mix_state['required_new_tips'] += required_new_tips
-
-                # The future Pi action discards its dedicated mix tip and
-                # immediately restores a clean tip before later transfers.
-                # Model that exact terminal state while leaving the real
-                # pipette, rack, and controller metadata untouched.
-                mix_state['has_tip'] = True
-                mix_state['last_used'] = 'clean'
-                targeted_mix_requirements.append({
-                    'wellname': mix_specification['wellname'],
-                    'trigger_chemical_name': mix_specification[
-                        'trigger_chemical_name'
-                    ],
-                    'pipette_arm': mix_arm,
-                    'mix_volume_uL': mix_specification['mix_volume_uL'],
-                    'cycle_count': mix_specification['cycle_count'],
-                    'required_new_tips': required_new_tips,
-                    'post_mix_tip_policy': 'dedicated_discarded_with_clean_replacement'
-                })
+                posttrigger_mix = actions.get('posttrigger')
+                if posttrigger_mix is not None:
+                    reserve_targeted_mix_tip(posttrigger_mix)
 
         for source_name, wellname in sorted(pending_targeted_mixes):
             deficits.append({
@@ -3413,9 +3830,12 @@ class OT2Robot():
 
     def _build_transfer_plan_preflight(self, request):
         '''Returns an exact non-mutating feasibility decision for one batch.'''
-        response_schema_version = 2 if (
-            isinstance(request, dict) and request.get('schema_version') == 2
-        ) else 1
+        response_schema_version = (
+            request.get('schema_version') if (
+                isinstance(request, dict)
+                and request.get('schema_version') in (2, 3)
+            ) else 1
+        )
         try:
             normalized_request = self._validate_transfer_plan_preflight_request(
                 request
@@ -3434,7 +3854,7 @@ class OT2Robot():
                     'message': str(exc)
                 }]
             }
-            if response_schema_version == 2:
+            if response_schema_version in (2, 3):
                 response['targeted_mix_requirements'] = []
             return response
 
@@ -3486,7 +3906,7 @@ class OT2Robot():
             'tip_requirements': tip_requirements,
             'deficits': deficits
         }
-        if normalized_request['schema_version'] == 2:
+        if normalized_request['schema_version'] in (2, 3):
             response['targeted_mix_requirements'] = targeted_mix_requirements
         return response
 
@@ -5013,6 +5433,13 @@ class OT2Robot():
             'auto_mix_calibration_protocol_version': (
                 self.AUTO_MIX_CALIBRATION_PROTOCOL_VERSION
             ),
+            'auto_pretrigger_well_mix_protocol_version': (
+                getattr(
+                    self,
+                    'AUTO_PRETRIGGER_WELL_MIX_PROTOCOL_VERSION',
+                    'auto-pretrigger-well-mix-v2'
+                )
+            ),
             'tare_calibration_id': self.TARE_CALIBRATION_ID,
             'tare_calibration_g': dict(self.TARE_CALIBRATION_G),
             'supported_commands': [
@@ -5024,6 +5451,7 @@ class OT2Robot():
                 'reserve_auto_preparation_groups',
                 'execute_auto_preparation_groups',
                 'mix_auto_completed_well',
+                'mix_auto_pretrigger_well',
                 'preflight_auto_mix_calibration',
                 'mix_auto_calibration_well',
                 'bind_auto_mix_calibration_well',
@@ -5127,6 +5555,49 @@ class OT2Robot():
             'completed_at_utc': datetime.now(pytz.utc).isoformat()
         })
         self.portal.send_pack('auto_completed_well_mixed', response)
+
+    @exec_func('mix_auto_pretrigger_well', 1, False, exec_funcs)
+    def _exec_mix_auto_pretrigger_well(self, request):
+        '''Mix one verified reaction well before its final trigger transfer.
+
+        Rejections are returned before movement. Once dedicated P300 movement
+        begins, the outer robot error boundary owns the indeterminate state and
+        this handler must not report success or invite a replay.
+        '''
+        response = self._auto_pretrigger_well_mix_response(request)
+        try:
+            plan = self._build_auto_pretrigger_well_mix_plan(request)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            response['message'] = str(exc)
+            self.portal.send_pack('auto_pretrigger_well_mixed', response)
+            return
+
+        response.update({
+            'action_id': plan['action_id'],
+            'wellname': plan['wellname'],
+            'expected_deck_pos': plan['expected_deck_pos'],
+            'expected_loc': plan['expected_loc'],
+            'trigger_chemical_name': plan['trigger_chemical_name'],
+            'expected_well_volume_uL': plan['expected_well_volume_uL'],
+            'expected_prior_additions': plan['expected_prior_additions'],
+            'pipette_arm': plan['pipette_arm'],
+            'mix_volume_uL': plan['mix_volume_uL'],
+            'cycle_count': plan['cycle_count'],
+            'required_new_tips': plan['required_new_tips'],
+            'available_new_tips': plan['available_new_tips'],
+            'physical_execution_started': True,
+            'started_at_utc': datetime.now(pytz.utc).isoformat()
+        })
+        self._execute_auto_pretrigger_well_mix_plan(plan)
+        response.update({
+            'accepted': True,
+            'message': (
+                'pre-trigger Auto well mixing completed with a dedicated '
+                'discarded tip before the trigger transfer.'
+            ),
+            'completed_at_utc': datetime.now(pytz.utc).isoformat()
+        })
+        self.portal.send_pack('auto_pretrigger_well_mixed', response)
 
     @exec_func('preflight_auto_mix_calibration', 1, False, exec_funcs)
     def _exec_preflight_auto_mix_calibration(self, request):

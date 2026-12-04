@@ -105,10 +105,14 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
 
         self.assertEqual(1, snapshot['snapshot_schema_version'])
         self.assertEqual('Auto-main', snapshot['runtime_role'])
-        self.assertEqual('auto-main-state-v10', snapshot['protocol_version'])
+        self.assertEqual('auto-main-state-v11', snapshot['protocol_version'])
         self.assertEqual(
             'auto-mix-calibration-v4',
             snapshot['auto_mix_calibration_protocol_version']
+        )
+        self.assertEqual(
+            'auto-pretrigger-well-mix-v2',
+            snapshot['auto_pretrigger_well_mix_protocol_version']
         )
         self.assertEqual('ot2control_tube_tares_2026_07_v1',
                          snapshot['tare_calibration_id'])
@@ -126,6 +130,7 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
                 'reserve_auto_preparation_groups',
                 'execute_auto_preparation_groups',
                 'mix_auto_completed_well',
+                'mix_auto_pretrigger_well',
                 'preflight_auto_mix_calibration',
                 'mix_auto_calibration_well',
                 'bind_auto_mix_calibration_well',
@@ -198,6 +203,8 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
         self.assertEqual(b'\x1E', packet_types['auto_preparation_groups_executed'])
         self.assertEqual(b'\x1F', packet_types['mix_auto_completed_well'])
         self.assertEqual(b'\x20', packet_types['auto_completed_well_mixed'])
+        self.assertEqual(b'\x2B', packet_types['mix_auto_pretrigger_well'])
+        self.assertEqual(b'\x2C', packet_types['auto_pretrigger_well_mixed'])
         self.assertEqual(b'\x25', packet_types['bind_auto_mix_calibration_well'])
         self.assertEqual(b'\x26', packet_types['auto_mix_calibration_well_bound'])
         self.assertEqual(
@@ -220,6 +227,8 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
         self.assertIn('auto_preparation_groups_executed', ghost_types)
         self.assertIn('mix_auto_completed_well', ghost_types)
         self.assertIn('auto_completed_well_mixed', ghost_types)
+        self.assertIn('mix_auto_pretrigger_well', ghost_types)
+        self.assertIn('auto_pretrigger_well_mixed', ghost_types)
         self.assertIn('bind_auto_mix_calibration_well', ghost_types)
         self.assertIn('auto_mix_calibration_well_bound', ghost_types)
         self.assertIn('preflight_auto_mix_calibration_resources', ghost_types)
@@ -288,6 +297,30 @@ class AutoMainStateSnapshotTests(unittest.TestCase):
         self.assertIn('_build_auto_completed_well_mix_plan', helper_calls)
         self.assertIn('_execute_auto_completed_well_mix_plan', helper_calls)
         self.assertNotIn('_mix', helper_calls)
+
+    def test_pretrigger_mix_is_a_structured_ghost_acknowledgement(self):
+        handler = _class_method_node(
+            self.class_node, '_exec_mix_auto_pretrigger_well'
+        )
+        self.assertEqual(1, len(handler.decorator_list))
+        decorator = handler.decorator_list[0]
+        self.assertEqual('exec_func', decorator.func.id)
+        self.assertEqual(
+            'mix_auto_pretrigger_well', ast.literal_eval(decorator.args[0])
+        )
+        self.assertFalse(ast.literal_eval(decorator.args[2]))
+        send_calls = [
+            node for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'send_pack'
+        ]
+        self.assertEqual(2, len(send_calls))
+        for call in send_calls:
+            self.assertEqual(
+                'auto_pretrigger_well_mixed',
+                ast.literal_eval(call.args[0])
+            )
 
 
 class AutoMainLabwareIdentityTests(unittest.TestCase):

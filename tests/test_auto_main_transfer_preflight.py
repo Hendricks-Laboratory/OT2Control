@@ -85,6 +85,20 @@ def _robot_preflight_class():
                         ctx=ast.Store()
                     )],
                     value=ast.Constant(value=300.0)
+                ),
+                ast.Assign(
+                    targets=[ast.Name(
+                        id='AUTO_PRETRIGGER_WELL_MIX_MAX_FRACTION',
+                        ctx=ast.Store()
+                    )],
+                    value=ast.Constant(value=0.75)
+                ),
+                ast.Assign(
+                    targets=[ast.Name(
+                        id='AUTO_PRETRIGGER_WELL_MIX_MAX_VOLUME_UL',
+                        ctx=ast.Store()
+                    )],
+                    value=ast.Constant(value=135.0)
                 )
             ] + methods,
             decorator_list=[]
@@ -355,6 +369,55 @@ class AutoMainTransferPreflightTests(unittest.TestCase):
                 self.assertEqual(
                     'invalid_request', result['deficits'][0]['deficit_type']
                 )
+
+    def test_schema_three_pre_and_post_mix_actions_bracket_the_trigger(self):
+        request = self._targeted_mix_request()
+        request['schema_version'] = 3
+        request['targeted_mix_plan'] = [
+            {
+                'phase': 'pretrigger',
+                'wellname': 'autowell0C1.0',
+                'trigger_chemical_name': 'reagent_bC1.0',
+                'mix_volume_uL': 100.0,
+                'cycle_count': 5,
+                'expected_well_volume_uL': 150.0,
+            },
+            {
+                'phase': 'posttrigger',
+                'wellname': 'autowell0C1.0',
+                'trigger_chemical_name': 'reagent_bC1.0',
+                'mix_volume_uL': 150.0,
+                'cycle_count': 5,
+                'expected_well_volume_uL': 200.0,
+            },
+        ]
+
+        result = self._build_robot()._build_transfer_plan_preflight(request)
+
+        self.assertTrue(result['passed'])
+        self.assertEqual(3, result['schema_version'])
+        requirements = result['targeted_mix_requirements']
+        self.assertEqual(2, len(requirements))
+        self.assertIn('pre_mix_tip_policy', requirements[0])
+        self.assertIn('post_mix_tip_policy', requirements[1])
+
+    def test_schema_three_rejects_unpaired_or_misbracketed_mix_actions(self):
+        request = self._targeted_mix_request()
+        request['schema_version'] = 3
+        request['targeted_mix_plan'] = [{
+            'phase': 'pretrigger',
+            'wellname': 'autowell0C1.0',
+            'trigger_chemical_name': 'reagent_bC1.0',
+            'mix_volume_uL': 100.0,
+            'cycle_count': 5,
+            'expected_well_volume_uL': 150.0,
+        }]
+
+        result = self._build_robot()._build_transfer_plan_preflight(request)
+
+        self.assertFalse(result['passed'])
+        self.assertEqual(3, result['schema_version'])
+        self.assertEqual('invalid_request', result['deficits'][0]['deficit_type'])
 
     def test_multicontainer_aggregate_ignores_sub_dead_source_deficits(self):
         """An empty primary cannot reduce a usable backup's inventory."""
