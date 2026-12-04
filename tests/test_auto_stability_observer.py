@@ -54,7 +54,7 @@ class AutoStabilityObserverTests(unittest.TestCase):
         self.assertEqual(
             event['schema_version'], STABILITY_OBSERVER_SCHEMA_VERSION
         )
-        self.assertEqual(STABILITY_OBSERVER_SCHEMA_VERSION, 8)
+        self.assertEqual(STABILITY_OBSERVER_SCHEMA_VERSION, 9)
 
         completion = self.observer.confirm_trigger_transfer_completed(
             'autowell0C1.0'
@@ -85,6 +85,29 @@ class AutoStabilityObserverTests(unittest.TestCase):
             completion['trigger_completion_time_basis'],
             'controller_observed_transfer_ready'
         )
+
+    def test_pretrigger_mix_does_not_activate_or_set_trigger_timing(self):
+        request = {
+            'action_id': 'pretrigger-001',
+            'wellname': 'autowell0C1.0',
+            'mix_volume_uL': 135.0,
+            'cycle_count': 5,
+        }
+        intent = self.observer.record_pretrigger_pipette_mix_intent(request, 0)
+        acknowledgement = self.observer.record_pretrigger_pipette_mix_acknowledged({
+            'action_id': 'pretrigger-001',
+            'wellname': 'autowell0C1.0',
+            'pipette_arm': 'right',
+            'mix_volume_uL': 135.0,
+            'cycle_count': 5,
+            'tip_policy': 'dedicated_discarded',
+            'completed_at_utc': '2026-09-09T10:00:03+00:00',
+        })
+        self.assertEqual('pretrigger', intent['mix_phase'])
+        self.assertEqual('pretrigger', acknowledgement['mix_phase'])
+        self.assertEqual(self.observer.get_active_wells(), [])
+        with self.assertRaisesRegex(AutoStabilityObserverError, 'No stability trigger'):
+            self.observer.confirm_trigger_transfer_completed('autowell0C1.0')
 
     def test_raw_scan_reservations_are_unique_and_create_no_scan_file(self):
         self.observer.record_trigger_transfer_dispatched(

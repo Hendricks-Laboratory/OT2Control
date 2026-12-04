@@ -149,6 +149,9 @@ EVENT_TYPES = frozenset({
     'stability_pipette_mix_intent_recorded',
     'stability_pipette_mix_acknowledged',
     'stability_pipette_mix_acknowledgement_rejected',
+    'stability_pretrigger_pipette_mix_intent_recorded',
+    'stability_pretrigger_pipette_mix_acknowledged',
+    'stability_pretrigger_pipette_mix_acknowledgement_rejected',
     'hold_entered',
     # Stage 11C2 records a request and any rejected workbook response before
     # the pre-existing terminal/Pi recovery path can act on a valid response.

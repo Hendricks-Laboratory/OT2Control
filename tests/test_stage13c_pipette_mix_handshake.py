@@ -242,6 +242,18 @@ class Stage13CHandshakeTests(unittest.TestCase):
         self.assertNotIn('PLATEREADER_INDEX_TRANSLATOR', transfer_source)
         self.assertIn("self.portal.send_pack('transfer'", transfer_source)
 
+    def test_pretrigger_hook_precedes_only_individual_trigger_transfer(self):
+        transfer_source = _method_source(
+            '_send_transfer_command', class_name='Controller'
+        )
+        self.assertIn('if requires_per_well_stability_completion:', transfer_source)
+        self.assertLess(
+            transfer_source.index(
+                'self._run_auto_stability_pretrigger_mix_before_transfer('
+            ),
+            transfer_source.index("self.portal.send_pack(\n                    'transfer'")
+        )
+
     def test_malformed_acknowledgement_is_terminal_and_is_not_resent(self):
         controller = self._controller(('wrong_packet', 0, ({},)))
         request = controller._build_auto_stability_targeted_mix_request(

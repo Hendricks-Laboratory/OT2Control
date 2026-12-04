@@ -37,6 +37,11 @@ STABILITY_SCAN_SCHEDULE_CADENCED_ACTIVE_SET = 'cadenced_active_set'
 STABILITY_MIXING_MODE_PLATE_SHAKE = 'plate_shake'
 STABILITY_MIXING_MODE_PIPETTE_MIX = 'pipette_mix'
 
+# Deliberately separate from post-trigger mixing: missing Header values retain
+# the validated trigger -> t0 -> post-trigger-mix sequence unchanged.
+STABILITY_PRETRIGGER_MIXING_MODE_OFF = 'off'
+STABILITY_PRETRIGGER_MIXING_MODE_PIPETTE_MIX = 'pipette_mix'
+
 # This is intentionally a separate, default-off test harness rather than a
 # scientific stability mode. It exists solely to exercise the Stage-12F
 # controller lifecycle with real reader files but deterministic model evidence
@@ -214,6 +219,9 @@ def parse_auto_stability_header_settings(header_values):
             'auto_stability_signal_confidence_z': None,
             'auto_stability_replicate_log10_loss_rate_sd_max': None,
             'auto_stability_mixing_mode': None,
+            'auto_stability_pretrigger_mixing_mode': (
+                STABILITY_PRETRIGGER_MIXING_MODE_OFF
+            ),
             'auto_stability_decision_horizon_s': None,
             'auto_stability_max_observation_window_s': None,
             'auto_stability_retirement_policy': None,
@@ -272,6 +280,32 @@ def parse_auto_stability_header_settings(header_values):
             'or pipette_mix. Received: {!r}.'.format(raw_mixing_mode)
         )
     mixing_mode = mixing_aliases[raw_mixing_mode]
+
+    raw_pretrigger_mixing_mode = _canonical_token(
+        header_values.get(
+            'auto_stability_pretrigger_mixing_mode',
+            STABILITY_PRETRIGGER_MIXING_MODE_OFF
+        )
+    )
+    pretrigger_mixing_aliases = {
+        '': STABILITY_PRETRIGGER_MIXING_MODE_OFF,
+        'off': STABILITY_PRETRIGGER_MIXING_MODE_OFF,
+        'none': STABILITY_PRETRIGGER_MIXING_MODE_OFF,
+        'false': STABILITY_PRETRIGGER_MIXING_MODE_OFF,
+        '0': STABILITY_PRETRIGGER_MIXING_MODE_OFF,
+        'pipette_mix': STABILITY_PRETRIGGER_MIXING_MODE_PIPETTE_MIX,
+        'pipette': STABILITY_PRETRIGGER_MIXING_MODE_PIPETTE_MIX,
+    }
+    if raw_pretrigger_mixing_mode not in pretrigger_mixing_aliases:
+        raise AutoStabilityValidationError(
+            'Header value auto_stability_pretrigger_mixing_mode must be off '
+            'or pipette_mix. Received: {!r}.'.format(
+                raw_pretrigger_mixing_mode
+            )
+        )
+    pretrigger_mixing_mode = pretrigger_mixing_aliases[
+        raw_pretrigger_mixing_mode
+    ]
 
     observation_window_s = _parse_positive_finite(
         header_values.get('auto_stability_observation_window_s'),
@@ -348,6 +382,15 @@ def parse_auto_stability_header_settings(header_values):
             'P300 action is coupled to one immediate, non-shaking active-set '
             'scan after every confirmed trigger completion.'
         )
+    if pretrigger_mixing_mode == STABILITY_PRETRIGGER_MIXING_MODE_PIPETTE_MIX:
+        if not (
+                mixing_mode == STABILITY_MIXING_MODE_PIPETTE_MIX
+                and scan_schedule == STABILITY_SCAN_SCHEDULE_EACH_COMPLETION):
+            raise AutoStabilityValidationError(
+                'auto_stability_pretrigger_mixing_mode=pipette_mix requires '
+                'the paired auto_stability_mixing_mode=pipette_mix and '
+                'auto_stability_scan_schedule=each_completion policy.'
+            )
     if (
             (decision_horizon_s != observation_window_s
              or max_observation_window_s != observation_window_s)
@@ -444,6 +487,7 @@ def parse_auto_stability_header_settings(header_values):
             replicate_log10_loss_rate_sd_max
         ),
         'auto_stability_mixing_mode': mixing_mode,
+        'auto_stability_pretrigger_mixing_mode': pretrigger_mixing_mode,
         'auto_stability_decision_horizon_s': decision_horizon_s,
         'auto_stability_max_observation_window_s': max_observation_window_s,
         'auto_stability_retirement_policy': retirement_policy,

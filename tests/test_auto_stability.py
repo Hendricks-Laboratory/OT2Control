@@ -53,6 +53,9 @@ class AutoStabilityConfigurationTests(unittest.TestCase):
         self.assertEqual(
             settings['auto_stability_debug_mode'], STABILITY_DEBUG_MODE_OFF
         )
+        self.assertEqual(
+            settings['auto_stability_pretrigger_mixing_mode'], 'off'
+        )
         self.assertIsNone(settings['auto_stability_trigger_reagent'])
         self.assertIsNone(settings['auto_stability_observation_window_s'])
         self.assertIsNone(settings['auto_stability_decision_horizon_s'])
@@ -78,6 +81,9 @@ class AutoStabilityConfigurationTests(unittest.TestCase):
             'cadenced_active_set'
         )
         self.assertEqual(settings['auto_stability_mixing_mode'], 'plate_shake')
+        self.assertEqual(
+            settings['auto_stability_pretrigger_mixing_mode'], 'off'
+        )
         self.assertAlmostEqual(
             settings['auto_stability_decision_horizon_s'], 900.0
         )
@@ -184,6 +190,28 @@ class AutoStabilityConfigurationTests(unittest.TestCase):
         self.assertEqual(
             settings['auto_stability_mixing_mode'], 'pipette_mix'
         )
+
+    def test_pretrigger_mix_is_explicit_and_requires_paired_policy(self):
+        settings = parse_auto_stability_header_settings(_monitor_header(
+            auto_stability_scan_schedule='each_completion',
+            auto_stability_mixing_mode='pipette_mix',
+            auto_stability_pretrigger_mixing_mode='pipette',
+        ))
+        self.assertEqual(
+            settings['auto_stability_pretrigger_mixing_mode'], 'pipette_mix'
+        )
+        for overrides in (
+                {'auto_stability_pretrigger_mixing_mode': 'pipette_mix'},
+                {
+                    'auto_stability_scan_schedule': 'each_completion',
+                    'auto_stability_pretrigger_mixing_mode': 'pipette_mix',
+                }):
+            with self.subTest(overrides=overrides):
+                with self.assertRaisesRegex(
+                        AutoStabilityValidationError, 'pipette_mix'):
+                    parse_auto_stability_header_settings(_monitor_header(
+                        **overrides
+                    ))
 
     def test_unpaired_stability_mix_and_schedule_values_fail_closed(self):
         for header in (

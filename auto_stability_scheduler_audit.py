@@ -107,6 +107,7 @@ def _configuration_summary(configuration):
     names = (
         'auto_stability_mode',
         'auto_stability_mixing_mode',
+        'auto_stability_pretrigger_mixing_mode',
         'auto_stability_scan_schedule',
         'auto_stability_retirement_policy',
         'auto_stability_decision_horizon_s',
@@ -140,6 +141,8 @@ def build_stability_scheduler_audit_summary(manifest_rows, configuration=None):
             'wellname': wellname,
             'batch_number': None,
             'trigger_completion_event_sequence': None,
+            'pretrigger_mix_acknowledgement_count': 0,
+            'pretrigger_mix_acknowledgement_event_sequences': [],
             'targeted_mix_acknowledgement_count': 0,
             'targeted_mix_acknowledgement_event_sequences': [],
             'raw_scan_ids': [],
@@ -184,6 +187,22 @@ def build_stability_scheduler_audit_summary(manifest_rows, configuration=None):
                 })
             else:
                 record['trigger_completion_event_sequence'] = sequence
+
+        elif event_type == 'pretrigger_pipette_mix_acknowledged' and wellname:
+            record = well_record(wellname)
+            record['pretrigger_mix_acknowledgement_count'] += 1
+            record['pretrigger_mix_acknowledgement_event_sequences'].append(
+                sequence
+            )
+            if record['pretrigger_mix_acknowledgement_count'] > 1:
+                violations.append({
+                    'code': 'multiple_pretrigger_mix_acknowledgements',
+                    'wellname': wellname,
+                    'event_sequence': sequence,
+                    'message': 'Well {} has more than one acknowledged pre-trigger mix.'.format(
+                        wellname
+                    ),
+                })
 
         elif event_type == 'targeted_pipette_mix_acknowledged' and wellname:
             record = well_record(wellname)
@@ -358,6 +377,10 @@ def build_stability_scheduler_audit_summary(manifest_rows, configuration=None):
             'each_completion'
         )
     )
+    requires_pretrigger_mix = (
+        configuration_summary.get('auto_stability_pretrigger_mixing_mode')
+        == 'pipette_mix'
+    )
     if requires_targeted_mix:
         for wellname, record in sorted(wells.items()):
             if record['trigger_completion_event_sequence'] is None:
@@ -381,6 +404,29 @@ def build_stability_scheduler_audit_summary(manifest_rows, configuration=None):
                     ),
                 })
 
+    if requires_pretrigger_mix:
+        for wellname, record in sorted(wells.items()):
+            if record['trigger_completion_event_sequence'] is None:
+                continue
+            acknowledgements = record['pretrigger_mix_acknowledgement_count']
+            if acknowledgements != 1:
+                violations.append({
+                    'code': 'pretrigger_mix_count_not_exactly_one',
+                    'wellname': wellname,
+                    'message': 'Pre-trigger stability-mix well {} has {} acknowledged mixes; exactly one is required.'.format(
+                        wellname, acknowledgements
+                    ),
+                })
+            elif record['pretrigger_mix_acknowledgement_event_sequences'][0] >= (
+                    record['trigger_completion_event_sequence']):
+                violations.append({
+                    'code': 'pretrigger_mix_acknowledgement_after_trigger_completion',
+                    'wellname': wellname,
+                    'message': 'Well {} has a pre-trigger mix acknowledgement after trigger completion.'.format(
+                        wellname
+                    ),
+                })
+
     mixed_batch_scan_ids = [
         scan['raw_scan_id'] for scan in scans
         if len(set(scan['active_batch_numbers'])) > 1
@@ -391,6 +437,9 @@ def build_stability_scheduler_audit_summary(manifest_rows, configuration=None):
     )
     total_acknowledged_mixes = sum(
         record['targeted_mix_acknowledgement_count'] for record in wells.values()
+    )
+    total_acknowledged_pretrigger_mixes = sum(
+        record['pretrigger_mix_acknowledgement_count'] for record in wells.values()
     )
     if violations:
         status = 'manifest_violations_detected'
@@ -415,6 +464,9 @@ def build_stability_scheduler_audit_summary(manifest_rows, configuration=None):
             )),
             'raw_scan_count': len(scans),
             'completed_trigger_count': completed_trigger_count,
+            'acknowledged_pretrigger_mix_count': (
+                total_acknowledged_pretrigger_mixes
+            ),
             'acknowledged_targeted_mix_count': total_acknowledged_mixes,
         },
         'cross_batch_union': {

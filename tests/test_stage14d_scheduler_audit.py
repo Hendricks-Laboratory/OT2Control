@@ -169,6 +169,36 @@ class Stage14DSchedulerAuditTests(unittest.TestCase):
             set(item['code'] for item in summary['violations'])
         )
 
+    def test_pretrigger_mix_must_precede_and_match_each_trigger(self):
+        manifest = [
+            _event(1, 'pretrigger_pipette_mix_acknowledged',
+                   wellname='well_a', batch_number='0'),
+            _event(2, 'trigger_transfer_completed',
+                   wellname='well_a', batch_number='0'),
+            _event(3, 'targeted_pipette_mix_acknowledged',
+                   wellname='well_a', batch_number='0'),
+        ]
+        configuration = {
+            'auto_stability_mixing_mode': 'pipette_mix',
+            'auto_stability_pretrigger_mixing_mode': 'pipette_mix',
+            'auto_stability_scan_schedule': 'each_completion',
+        }
+        summary = build_stability_scheduler_audit_summary(
+            manifest, configuration=configuration
+        )
+        self.assertEqual('no_detected_manifest_violation', summary['status'])
+        self.assertEqual(
+            1, summary['manifest']['acknowledged_pretrigger_mix_count']
+        )
+
+        missing_pretrigger = build_stability_scheduler_audit_summary(
+            manifest[1:], configuration=configuration
+        )
+        self.assertIn(
+            'pretrigger_mix_count_not_exactly_one',
+            set(item['code'] for item in missing_pretrigger['violations'])
+        )
+
     def test_all_retirement_reasons_are_retained(self):
         manifest = []
         for sequence, (wellname, event_type, reason) in enumerate((

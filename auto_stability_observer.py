@@ -40,7 +40,9 @@ from auto_stability_per_trigger import (
 # for cross-batch decision-snapshot auditability. Version 8 adds auditable
 # raw-evidence adaptive retirement events; it never changes reader scheduling
 # itself or substitutes synthetic debug evidence for a physical observation.
-STABILITY_OBSERVER_SCHEMA_VERSION = 8
+# Version 9 adds auditable pre-trigger mixing while keeping it separate from
+# trigger completion, t0, and active-well membership.
+STABILITY_OBSERVER_SCHEMA_VERSION = 9
 
 ACTIVATION_STATUS_PENDING = 'pending_trigger_completion'
 ACTIVATION_STATUS_ACTIVE = 'active'
@@ -69,6 +71,7 @@ MANIFEST_COLUMNS = (
     'targeted_mix_cycle_count',
     'targeted_mix_tip_policy',
     'targeted_mix_acknowledged_at_utc',
+    'mix_phase',
     'plate_generation',
     'plate_mapping_revision',
     'plate_deck_pos',
@@ -147,6 +150,7 @@ class AutoStabilityObserver:
         self._trigger_completion_sequence = 0
         self._active_wells = {}
         self._targeted_mix_actions = {}
+        self._pretrigger_mix_actions = {}
         self._events = []
 
         if not self.run_id:
@@ -705,6 +709,7 @@ class AutoStabilityObserver:
             targeted_mix_volume_uL=float(request['mix_volume_uL']),
             targeted_mix_cycle_count=int(request['cycle_count']),
             targeted_mix_tip_policy='dedicated_discarded',
+            mix_phase='posttrigger',
             notes=(
                 'Controller recorded an exact targeted-pipette-mix intent '
                 'before dispatch. No acknowledgement or robot motion is '
@@ -743,10 +748,106 @@ class AutoStabilityObserver:
             targeted_mix_acknowledged_at_utc=str(
                 acknowledgement['completed_at_utc']
             ),
+            mix_phase='posttrigger',
             notes=(
                 'Pi acknowledged completion of the exact targeted mix. The '
                 'acknowledgement timestamps and dedicated-tip policy are '
                 'recorded without inferring a dispense-level timestamp.'
+            )
+        )
+
+    def record_pretrigger_pipette_mix_intent(self, request, batch_number):
+        '''Record one pre-trigger mix intent without activating a stability well.'''
+        if not isinstance(request, dict):
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette-mix request must be a dictionary.'
+            )
+        wellname = self._require_wellname(request.get('wellname'))
+        action_id = str(request.get('action_id', '')).strip()
+        if not action_id:
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette-mix action_id cannot be blank.'
+            )
+        if wellname in self._active_wells:
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette mix must precede trigger dispatch for {}.'
+                .format(wellname)
+            )
+        if action_id in self._pretrigger_mix_actions:
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette-mix action {} was already recorded.'
+                .format(action_id)
+            )
+        if any(
+                action.get('wellname') == wellname
+                for action in self._pretrigger_mix_actions.values()):
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette mix was already recorded for {}.'
+                .format(wellname)
+            )
+        self._pretrigger_mix_actions[action_id] = {
+            'wellname': wellname,
+            'batch_number': int(batch_number),
+            'acknowledged': False
+        }
+        return self._append_event(
+            'pretrigger_pipette_mix_intent_recorded',
+            batch_number=int(batch_number),
+            wellname=wellname,
+            activation_status=ACTIVATION_STATUS_PENDING,
+            targeted_mix_action_id=action_id,
+            targeted_mix_volume_uL=float(request['mix_volume_uL']),
+            targeted_mix_cycle_count=int(request['cycle_count']),
+            targeted_mix_tip_policy='dedicated_discarded',
+            mix_phase='pretrigger',
+            notes=(
+                'Controller recorded an exact pre-trigger pipette-mix intent '
+                'before dispatch. The configured trigger remains absent; no '
+                't0, activation, or reader observation is claimed.'
+            )
+        )
+
+    def record_pretrigger_pipette_mix_acknowledged(self, acknowledgement):
+        '''Record a pre-trigger acknowledgement without changing trigger state.'''
+        if not isinstance(acknowledgement, dict):
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette-mix acknowledgement must be a dictionary.'
+            )
+        action_id = str(acknowledgement.get('action_id', '')).strip()
+        action = self._pretrigger_mix_actions.get(action_id)
+        if action is None or action['acknowledged']:
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette-mix acknowledgement has no pending intent.'
+            )
+        wellname = self._require_wellname(acknowledgement.get('wellname'))
+        if wellname != action['wellname']:
+            raise AutoStabilityObserverError(
+                'Pre-trigger pipette-mix acknowledgement changed its well.'
+            )
+        if wellname in self._active_wells:
+            raise AutoStabilityObserverError(
+                'Pre-trigger acknowledgement arrived after trigger dispatch '
+                'for {}.'.format(wellname)
+            )
+        action['acknowledged'] = True
+        return self._append_event(
+            'pretrigger_pipette_mix_acknowledged',
+            batch_number=action['batch_number'],
+            wellname=wellname,
+            activation_status=ACTIVATION_STATUS_PENDING,
+            targeted_mix_action_id=action_id,
+            targeted_mix_pipette_arm=str(acknowledgement['pipette_arm']),
+            targeted_mix_volume_uL=float(acknowledgement['mix_volume_uL']),
+            targeted_mix_cycle_count=int(acknowledgement['cycle_count']),
+            targeted_mix_tip_policy=str(acknowledgement['tip_policy']),
+            targeted_mix_acknowledged_at_utc=str(
+                acknowledgement['completed_at_utc']
+            ),
+            mix_phase='pretrigger',
+            notes=(
+                'Pi acknowledged completion of the exact pre-trigger mix. '
+                'The configured trigger remains undispatched, so this event '
+                'does not establish t0 or active-well membership.'
             )
         )
 

@@ -132,6 +132,7 @@ from auto_stability import (
     STABILITY_DEBUG_MODE_SYNTHETIC_COMPANION_EVIDENCE,
     STABILITY_RETIREMENT_POLICY_ADAPTIVE_PLATEAU,
     STABILITY_MIXING_MODE_PIPETTE_MIX,
+    STABILITY_PRETRIGGER_MIXING_MODE_PIPETTE_MIX,
     STABILITY_MODE_MONITOR,
     STABILITY_MODE_STABILITY_ONLY,
     STABILITY_MODE_TARGET_THEN_STABILITY,
@@ -157,6 +158,15 @@ from auto_stability_debug import (
     build_synthetic_companion_evidence,
 )
 from auto_stability_observer import AutoStabilityObserver
+from auto_stability_pretrigger_mix import (
+    AutoStabilityPretriggerMixContractError,
+    PRETRIGGER_MIX_ACKNOWLEDGEMENT,
+    PRETRIGGER_MIX_COMMAND,
+    PRETRIGGER_MIX_DEFAULT_CYCLE_COUNT,
+    PRETRIGGER_MIX_DEFAULT_VOLUME_UL,
+    validate_pretrigger_mix_acknowledgement,
+    validate_pretrigger_mix_request,
+)
 from auto_stability_reporting import build_stability_reporting_records
 from auto_stability_plotting import (
     write_stability_plot_suite,
@@ -4779,6 +4789,11 @@ class Controller(ABC):
         '''No-op per-step completion hook for non-Auto controllers.'''
         return False
 
+    def _run_auto_stability_pretrigger_mix_before_transfer(
+            self, row, transfer_step):
+        '''No-op pre-trigger extension hook for non-Auto controllers.'''
+        return None
+
     def _confirm_auto_stability_trigger_completion(
             self, pending_wellnames, observe_completed_wells=False):
         '''No-op completion hook for non-Auto controllers.'''
@@ -4837,6 +4852,10 @@ class Controller(ABC):
             #if there were callbacks, you must send transfer one at a time, breaking up into
             #iterate through each transfer_step we're doing.
             for callback_num, transfer_step in enumerate(transfer_steps):
+                if requires_per_well_stability_completion:
+                    self._run_auto_stability_pretrigger_mix_before_transfer(
+                        row, transfer_step
+                    )
                 #send just that transfer step
                 command_id = self.portal.send_pack(
                     'transfer', src, [transfer_step]
@@ -6238,6 +6257,63 @@ class AutoContr(Controller):
         ).lower()
         return bool(row_reagent) and row_reagent == trigger_reagent
 
+    def _run_auto_stability_pretrigger_mix_before_transfer(
+            self, row, transfer_step):
+        '''Mix one complete pre-trigger well immediately before its trigger.
+
+        This hook is called only from the existing individual trigger-transfer
+        pathway. It rejects inconsistent dataframe/accounting state before a
+        pre-trigger packet is sent and does not create a trigger event, t0, or
+        active stability well.
+        '''
+        if not self._uses_auto_stability_pretrigger_pipette_mix():
+            return None
+        if not self._is_auto_stability_trigger_row(row):
+            raise RuntimeError(
+                'Pre-trigger stability mixing was invoked for a non-trigger '
+                'transfer row.'
+            )
+        try:
+            wellname, trigger_volume_uL = transfer_step
+        except (TypeError, ValueError):
+            raise RuntimeError(
+                'Pre-trigger stability mixing requires one exact transfer step.'
+            )
+        wellname = str(wellname).strip()
+        chemical_name = str(row.get('chemical_name', '')).strip()
+        if not wellname or not chemical_name:
+            raise RuntimeError(
+                'Pre-trigger stability mixing requires the exact destination '
+                'well and trigger chemical identity.'
+            )
+        try:
+            trigger_volume_uL = float(trigger_volume_uL)
+            final_well_volume_uL = float(self.tot_vols[wellname])
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError(
+                'Pre-trigger stability mixing cannot determine the verified '
+                'well volume for {}.'.format(wellname)
+            )
+        expected_well_volume_uL = final_well_volume_uL - trigger_volume_uL
+        if not math.isfinite(expected_well_volume_uL) or \
+                expected_well_volume_uL <= 0.0:
+            raise RuntimeError(
+                'Pre-trigger stability mixing has an invalid pre-trigger '
+                'volume for {}.'.format(wellname)
+            )
+        # Refresh the same reader->robot mapping used by the post-trigger
+        # packet. This read-only mapping check happens before any pre-mix
+        # packet, while the trigger remains absent from the physical well.
+        self._get_auto_stability_reader_locations([wellname])
+        request = self._build_auto_stability_pretrigger_mix_request(
+            wellname=wellname,
+            trigger_chemical_name=chemical_name,
+            expected_well_volume_uL=expected_well_volume_uL,
+            mix_volume_uL=PRETRIGGER_MIX_DEFAULT_VOLUME_UL,
+            cycle_count=PRETRIGGER_MIX_DEFAULT_CYCLE_COUNT,
+        )
+        return self._request_auto_stability_pretrigger_mix(request)
+
     def _record_auto_stability_trigger_dispatch(
             self, row, transfer_steps, command_id):
         '''Record dispatched trigger steps without claiming physical completion.'''
@@ -6351,6 +6427,25 @@ class AutoContr(Controller):
                 'pipette_mix mixing mode.'
             )
         return False
+
+    def _uses_auto_stability_pretrigger_pipette_mix(self):
+        '''Return whether the optional, separately validated pre-mix is on.'''
+        mode = self.robo_params.get(
+            'auto_stability_pretrigger_mixing_mode', 'off'
+        )
+        if mode == 'off':
+            return False
+        if mode != STABILITY_PRETRIGGER_MIXING_MODE_PIPETTE_MIX:
+            raise RuntimeError(
+                'Auto stability pre-trigger mixing has an unsupported mode {}.'
+                .format(mode)
+            )
+        if not self._uses_auto_stability_pipette_mix_schedule():
+            raise RuntimeError(
+                'Pre-trigger stability pipette mixing requires the paired '
+                'post-trigger pipette_mix/each_completion policy.'
+            )
+        return True
 
     def _get_auto_stability_monitoring_policy(self):
         '''Return the explicitly configured decision/max lifecycle policy.
@@ -6694,6 +6789,90 @@ class AutoContr(Controller):
             )
         return copy.deepcopy(snapshot)
 
+    def _require_auto_main_pretrigger_mix_capability(self):
+        '''Require the distinct pre-trigger packet only when Header-selected.'''
+        snapshot = self._require_auto_main_targeted_mix_capability()
+        required_local_packets = (
+            (PRETRIGGER_MIX_COMMAND, b'\x2B'),
+            (PRETRIGGER_MIX_ACKNOWLEDGEMENT, b'\x2C')
+        )
+        for packet_name, expected_code in required_local_packets:
+            if Armchair.PACK_TYPES.get(packet_name) != expected_code:
+                raise RuntimeError(
+                    'Pre-trigger stability mixing requires local controller '
+                    'Armchair packet {} with code {!r}; update Auto-RTG '
+                    'before beginning a stability batch.'.format(
+                        packet_name, expected_code
+                    )
+                )
+            if packet_name not in Armchair.GHOST_TYPES:
+                raise RuntimeError(
+                    'Pre-trigger stability mixing requires local controller '
+                    'Armchair packet {} to be a ghost request/response '
+                    'packet; update Auto-RTG before beginning a stability '
+                    'batch.'.format(packet_name)
+                )
+        if PRETRIGGER_MIX_COMMAND not in snapshot.get('supported_commands', []):
+            raise RuntimeError(
+                'Pre-trigger stability mixing is unavailable because the Pi '
+                'does not advertise {}. Keep '
+                'auto_stability_pretrigger_mixing_mode=off or deploy the '
+                'paired Auto-main capability.'.format(PRETRIGGER_MIX_COMMAND)
+            )
+        return snapshot
+
+    def _build_auto_stability_pretrigger_mix_request(
+            self, wellname, trigger_chemical_name, expected_well_volume_uL,
+            mix_volume_uL, cycle_count):
+        '''Build a pre-trigger mix request; this does not dispatch or set t0.'''
+        snapshot = self._require_auto_main_pretrigger_mix_capability()
+        journal = getattr(self, 'auto_live_run_journal', None)
+        current_state = getattr(journal, 'current_state', None)
+        if not isinstance(current_state, dict):
+            raise RuntimeError(
+                'Pre-trigger stability mixing requires an active Auto live-run '
+                'journal.'
+            )
+        batch_number = int(getattr(self, 'batch_num', -1))
+        if (current_state.get('lifecycle_state') != LIFECYCLE_EXECUTING_BATCH
+                or current_state.get('active_batch_number') != batch_number):
+            raise RuntimeError(
+                'Pre-trigger stability mixing is permitted only while an Auto '
+                'batch is executing.'
+            )
+        normalized_wellname = str(wellname).strip()
+        entry = getattr(self, '_cached_reader_locs', {}).get(normalized_wellname)
+        if entry is None:
+            raise RuntimeError(
+                'Pre-trigger stability mixing requires a freshly cached reader '
+                'location for {}.'.format(normalized_wellname)
+            )
+        request = {
+            'schema_version': 1,
+            'action_id': 'auto-stability-pretrigger-mix-{}'.format(
+                uuid.uuid4().hex
+            ),
+            'wellname': normalized_wellname,
+            'expected_deck_pos': int(entry.deck_pos),
+            'expected_loc': self._get_auto_stability_robot_location(
+                entry.loc, entry.deck_pos
+            ),
+            'expected_plate_mapping_revision': int(
+                snapshot['plate_mapping_revision']
+            ),
+            'expected_plate_generation': int(snapshot['plate_generation']),
+            'trigger_chemical_name': str(trigger_chemical_name).strip(),
+            'expected_well_volume_uL': expected_well_volume_uL,
+            'mix_volume_uL': mix_volume_uL,
+            'cycle_count': cycle_count,
+        }
+        try:
+            return validate_pretrigger_mix_request(request)
+        except AutoStabilityPretriggerMixContractError as exc:
+            raise RuntimeError(
+                'Pre-trigger stability-mix request is invalid: {}.'.format(exc)
+            )
+
     def _build_auto_stability_targeted_mix_request(
             self, wellname, trigger_chemical_name, mix_volume_uL, cycle_count):
         '''Build one exact completed-well mix request without sending it.
@@ -6835,7 +7014,8 @@ class AutoContr(Controller):
         return normalized_robot_location
 
     def _record_auto_stability_targeted_mix_rejection(
-            self, request, reason, acknowledgement=None):
+            self, request, reason, acknowledgement=None,
+            event_type='stability_pipette_mix_acknowledgement_rejected'):
         '''Durably preserve a failed/unknown mix outcome without retrying it.'''
         payload = {
             'mix_request': copy.deepcopy(request),
@@ -6846,7 +7026,7 @@ class AutoContr(Controller):
         if acknowledgement is not None:
             payload['acknowledgement'] = copy.deepcopy(acknowledgement)
         self._record_auto_live_run_event(
-            'stability_pipette_mix_acknowledgement_rejected', payload
+            event_type, payload
         )
 
     def _request_auto_stability_targeted_mix(self, request):
@@ -6996,6 +7176,154 @@ class AutoContr(Controller):
                 request['action_id'], request['wellname'],
                 acknowledgement['pipette_arm'],
                 acknowledgement['cycle_count'],
+                acknowledgement['mix_volume_uL']
+            )
+        )
+        return copy.deepcopy(acknowledgement)
+
+    def _request_auto_stability_pretrigger_mix(self, request):
+        '''Send one pre-trigger mix packet and require its exact Pi acknowledgement.
+
+        A durable intent is written before dispatch. Any uncertain, malformed,
+        or rejected result is terminal for this well and is never retried.
+        This method intentionally does not activate a well or establish t0.
+        '''
+        try:
+            request = validate_pretrigger_mix_request(request)
+        except AutoStabilityPretriggerMixContractError as exc:
+            raise RuntimeError(
+                'Pre-trigger stability-mix request is invalid: {}.'.format(exc)
+            )
+        snapshot = self._require_auto_main_pretrigger_mix_capability()
+        if (
+                request['expected_plate_mapping_revision']
+                != snapshot['plate_mapping_revision']
+                or request['expected_plate_generation']
+                != snapshot['plate_generation']):
+            raise RuntimeError(
+                'Pre-trigger stability-mix request is stale relative to the '
+                'current Auto-main plate identity.'
+            )
+        journal = getattr(self, 'auto_live_run_journal', None)
+        current_state = getattr(journal, 'current_state', None)
+        if (
+                not isinstance(current_state, dict)
+                or current_state.get('lifecycle_state')
+                != LIFECYCLE_EXECUTING_BATCH
+                or current_state.get('active_batch_number')
+                != int(getattr(self, 'batch_num', -1))):
+            raise RuntimeError(
+                'Pre-trigger stability mixing is not permitted outside the '
+                'current executing Auto batch.'
+            )
+        action_ids = getattr(
+            self, '_auto_stability_pretrigger_mix_action_ids', None
+        )
+        if action_ids is None:
+            action_ids = set()
+            self._auto_stability_pretrigger_mix_action_ids = action_ids
+        if request['action_id'] in action_ids:
+            raise RuntimeError(
+                'Pre-trigger stability-mix action {} was already attempted; '
+                'automatic replay is forbidden.'.format(request['action_id'])
+            )
+        observer = getattr(self, 'auto_stability_observer', None)
+        if observer is None:
+            raise RuntimeError(
+                'Pre-trigger stability mixing requires an initialized stability '
+                'observer for manifest provenance.'
+            )
+        self._record_auto_live_run_event(
+            'stability_pretrigger_pipette_mix_intent_recorded',
+            {
+                'mix_request': copy.deepcopy(request),
+                'automatic_retry_permitted': False,
+                'dispatch_policy': (
+                    'one exact pre-trigger packet; any unacknowledged result '
+                    'is terminal'
+                ),
+            }
+        )
+        observer.record_pretrigger_pipette_mix_intent(
+            request, int(getattr(self, 'batch_num', -1))
+        )
+        action_ids.add(request['action_id'])
+        try:
+            self.portal.send_pack(PRETRIGGER_MIX_COMMAND, request)
+            pack_type, _, payload = self.portal.recv_pack()
+        except Exception as exc:
+            self._record_auto_stability_targeted_mix_rejection(
+                request,
+                'No trustworthy Pi acknowledgement was received: {}'.format(exc),
+                event_type=(
+                    'stability_pretrigger_pipette_mix_acknowledgement_rejected'
+                )
+            )
+            raise RuntimeError(
+                'Pre-trigger stability mix has an unknown physical outcome; '
+                'do not retry this run automatically. {}'.format(exc)
+            )
+        if pack_type != PRETRIGGER_MIX_ACKNOWLEDGEMENT or \
+                not isinstance(payload, tuple) or len(payload) != 1:
+            self._record_auto_stability_targeted_mix_rejection(
+                request,
+                'Malformed Pi acknowledgement packet {!r}.'.format(pack_type),
+                event_type=(
+                    'stability_pretrigger_pipette_mix_acknowledgement_rejected'
+                )
+            )
+            raise RuntimeError(
+                'Pre-trigger stability mix returned a malformed acknowledgement; '
+                'do not retry this run automatically.'
+            )
+        acknowledgement = payload[0]
+        try:
+            acknowledgement = validate_pretrigger_mix_acknowledgement(
+                acknowledgement, request
+            )
+        except AutoStabilityPretriggerMixContractError as exc:
+            self._record_auto_stability_targeted_mix_rejection(
+                request,
+                'Invalid Pi acknowledgement: {}'.format(exc),
+                event_type=(
+                    'stability_pretrigger_pipette_mix_acknowledgement_rejected'
+                )
+            )
+            raise RuntimeError(
+                'Pre-trigger stability mix returned an invalid acknowledgement; '
+                'do not retry this run automatically. {}'.format(exc)
+            )
+        if not acknowledgement['accepted']:
+            self._record_auto_stability_targeted_mix_rejection(
+                request,
+                'Pi declined the pre-trigger mix: {}'.format(
+                    acknowledgement['message']
+                ),
+                acknowledgement=acknowledgement,
+                event_type=(
+                    'stability_pretrigger_pipette_mix_acknowledgement_rejected'
+                )
+            )
+            raise RuntimeError(
+                'Pi declined pre-trigger stability mix before physical '
+                'execution: {}. Do not retry this run automatically.'.format(
+                    acknowledgement['message']
+                )
+            )
+        self._record_auto_live_run_event(
+            'stability_pretrigger_pipette_mix_acknowledged',
+            {
+                'mix_request': copy.deepcopy(request),
+                'acknowledgement': copy.deepcopy(acknowledgement),
+                'automatic_retry_permitted': False,
+            }
+        )
+        observer.record_pretrigger_pipette_mix_acknowledged(acknowledgement)
+        print(
+            '<<controller>> Auto-main acknowledged pre-trigger stability mix '
+            '{} for {} using {}: {} cycle(s) at {} uL.'.format(
+                request['action_id'], request['wellname'],
+                acknowledgement['pipette_arm'], acknowledgement['cycle_count'],
                 acknowledgement['mix_volume_uL']
             )
         )
@@ -8700,6 +9028,13 @@ class AutoContr(Controller):
             trigger_row[self._products], errors='coerce'
         ).fillna(0.0)
         targeted_mix_plan = []
+        # Header parsing and the runtime entry boundary already reject an
+        # unpaired pre-trigger policy. Keep this planning helper independent
+        # of that runtime method so it remains a pure dataframe/tip plan.
+        pretrigger_mixing_enabled = (
+            self.robo_params.get('auto_stability_pretrigger_mixing_mode')
+            == 'pipette_mix'
+        )
         for wellname, volume_uL in product_volumes.items():
             if volume_uL <= 1e-9:
                 continue
@@ -8709,13 +9044,34 @@ class AutoContr(Controller):
                     'Targeted-mix preflight has no expected final volume for {}.'
                     .format(wellname)
                 )
-            targeted_mix_plan.append({
+            expected_well_volume_uL = float(expected_well_volume_uL)
+            if pretrigger_mixing_enabled:
+                pretrigger_well_volume_uL = (
+                    expected_well_volume_uL - float(volume_uL)
+                )
+                if pretrigger_well_volume_uL <= 0.0:
+                    raise ValueError(
+                        'Pre-trigger targeted-mix preflight has no positive '
+                        'pre-trigger volume for {}.'.format(wellname)
+                    )
+                targeted_mix_plan.append({
+                    'phase': 'pretrigger',
+                    'wellname': str(wellname),
+                    'trigger_chemical_name': chemical_name,
+                    'mix_volume_uL': PRETRIGGER_MIX_DEFAULT_VOLUME_UL,
+                    'cycle_count': PRETRIGGER_MIX_DEFAULT_CYCLE_COUNT,
+                    'expected_well_volume_uL': pretrigger_well_volume_uL,
+                })
+            posttrigger_plan = {
                 'wellname': str(wellname),
                 'trigger_chemical_name': chemical_name,
                 'mix_volume_uL': TARGETED_MIX_DEFAULT_VOLUME_UL,
                 'cycle_count': TARGETED_MIX_DEFAULT_CYCLE_COUNT,
-                'expected_well_volume_uL': float(expected_well_volume_uL),
-            })
+                'expected_well_volume_uL': expected_well_volume_uL,
+            }
+            if pretrigger_mixing_enabled:
+                posttrigger_plan['phase'] = 'posttrigger'
+            targeted_mix_plan.append(posttrigger_plan)
         if not targeted_mix_plan:
             raise ValueError(
                 'Targeted-mix preflight found no nonzero trigger transfers.'
@@ -8736,7 +9092,11 @@ class AutoContr(Controller):
             rxn_df
         )
         if targeted_mix_plan:
-            request['schema_version'] = 2
+            request['schema_version'] = (
+                3 if self.robo_params.get(
+                    'auto_stability_pretrigger_mixing_mode'
+                ) == 'pipette_mix' else 2
+            )
             request['targeted_mix_plan'] = targeted_mix_plan
         return request
 
@@ -8752,7 +9112,7 @@ class AutoContr(Controller):
             'tip_requirements',
             'deficits'
         }
-        if request['schema_version'] == 2:
+        if request['schema_version'] in (2, 3):
             required_keys.add('targeted_mix_requirements')
         if not isinstance(result, dict) or set(result) != required_keys:
             raise RuntimeError(
@@ -8789,7 +9149,7 @@ class AutoContr(Controller):
                     'Auto Pi transfer-plan preflight returned invalid {} '
                     'data.'.format(field_name)
                 )
-        if request['schema_version'] == 2 and not isinstance(
+        if request['schema_version'] in (2, 3) and not isinstance(
                 result['targeted_mix_requirements'], list):
             raise RuntimeError(
                 'Auto Pi transfer-plan preflight returned invalid targeted '
@@ -30960,6 +31320,8 @@ class AutoContr(Controller):
         # encode the matching packet names.
         if self._uses_auto_stability_pipette_mix_schedule():
             self._require_auto_main_targeted_mix_capability()
+        if self._uses_auto_stability_pretrigger_pipette_mix():
+            self._require_auto_main_pretrigger_mix_capability()
         self._execute_auto_preparation_phase(model, simulate)
         if self.robo_params.get('auto_stability_mode') == (
                 STABILITY_MODE_STABILITY_ONLY):
@@ -35585,6 +35947,8 @@ class AutoStabilityMonitorContr(AutoContr):
             )
         if self._uses_auto_stability_pipette_mix_schedule():
             self._require_auto_main_targeted_mix_capability()
+        if self._uses_auto_stability_pretrigger_pipette_mix():
+            self._require_auto_main_pretrigger_mix_capability()
 
         declared_header_replicates = self.num_duplicates
         try:
