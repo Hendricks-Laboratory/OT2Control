@@ -63,6 +63,29 @@ class AutoStabilityConfigurationTests(unittest.TestCase):
         self.assertIsNone(
             settings['auto_stability_replicate_log10_loss_rate_sd_max']
         )
+        self.assertEqual(
+            'off', settings['auto_stability_spectral_qc_mode']
+        )
+        self.assertIsNone(settings['auto_stability_admissible_peak_min_nm'])
+
+    def test_monitor_only_spectral_qc_requires_explicit_bounds(self):
+        settings = parse_auto_stability_header_settings(_monitor_header(
+            auto_stability_spectral_qc_mode='monitor',
+            auto_stability_admissible_peak_min_nm='500',
+            auto_stability_admissible_peak_max_nm='700',
+            auto_stability_min_peak_prominence='0.15',
+            auto_stability_max_peak_absorbance='1.00',
+        ))
+        self.assertEqual(
+            'monitor_only', settings['auto_stability_spectral_qc_mode']
+        )
+        self.assertAlmostEqual(
+            500.0, settings['auto_stability_admissible_peak_min_nm']
+        )
+        with self.assertRaisesRegex(AutoStabilityValidationError, 'required'):
+            parse_auto_stability_header_settings(_monitor_header(
+                auto_stability_spectral_qc_mode='monitor_only'
+            ))
 
     def test_monitor_settings_are_canonicalized(self):
         settings = parse_auto_stability_header_settings(_monitor_header(

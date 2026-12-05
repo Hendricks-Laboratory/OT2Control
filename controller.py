@@ -179,6 +179,13 @@ from auto_stability_spectral_animation import (
 from auto_stability_spectral_evidence import (
     build_raw_spectral_evidence_records,
 )
+from auto_stability_spectral_qc import (
+    SPECTRAL_QC_MODE_MONITOR_ONLY,
+    build_stability_spectral_admissibility_records,
+)
+from auto_stability_spectral_qc_plotting import (
+    write_stability_spectral_admissibility_plot_suite,
+)
 from auto_stability_dashboard import build_stability_dashboard_records
 from auto_stability_dashboard_plotting import (
     write_stability_dashboard_plot_suite,
@@ -10895,7 +10902,13 @@ class AutoContr(Controller):
             'auto_stability_scan_interval_s',
             'auto_stability_decision_horizon_s',
             'auto_stability_max_observation_window_s',
-            'auto_stability_retirement_policy'
+            'auto_stability_retirement_policy',
+            'auto_stability_spectral_qc_mode',
+            'auto_stability_admissible_peak_min_nm',
+            'auto_stability_admissible_peak_max_nm',
+            'auto_stability_min_peak_absorbance',
+            'auto_stability_max_peak_absorbance',
+            'auto_stability_min_peak_prominence',
         )
         auto_settings = {
             key: self.robo_params.get(key)
@@ -23899,6 +23912,27 @@ class AutoContr(Controller):
                     '- Derived files: `pr_data/stability/` contains timing, '
                     'trajectory, well-metric, condition-summary, and QC CSVs.'
                 )
+                if stability_summary.get(
+                        'spectral_admissibility_mode') == 'monitor_only':
+                    lines.append(
+                        '- Stage-14I spectral-admissibility QC: {} of {} '
+                        'well-level first eligible spectra passed the '
+                        'configured monitor-only checks. These observations '
+                        'do not gate conditions, model training, selection, '
+                        'or physical execution.'.format(
+                            stability_summary.get(
+                                'spectral_admissibility_pass_count', 0
+                            ),
+                            stability_summary.get(
+                                'spectral_admissibility_well_count', 0
+                            )
+                        )
+                    )
+                    lines.append(
+                        '- Spectral-admissibility evidence: '
+                        '`pr_data/stability/stability_spectral_admissibility.csv` '
+                        'and `condition_spectral_admissibility_summary.csv`.'
+                    )
                 scheduler_audit_error = stability_summary.get(
                     'scheduler_audit_error'
                 )
@@ -29373,6 +29407,12 @@ class AutoContr(Controller):
         output_paths.extend(write_stability_spectral_evidence_plot_suite(
             summary['records'], plot_dir
         ))
+        # Stage 14I remains explicitly monitor-only.  This summary figure is
+        # derived from the immutable raw-reader evidence and cannot filter a
+        # condition, modify a model, or alter a completed physical run.
+        output_paths.extend(write_stability_spectral_admissibility_plot_suite(
+            summary['records'], plot_dir
+        ))
         # The animation suite is a best-effort post-run review convenience.
         # A GIF encoder failure must never obscure the completed-run records,
         # static plots, or model/robot outcome.
@@ -32962,6 +33002,13 @@ class AutoContr(Controller):
                 self.robo_params.get('auto_stability_observation_window_s')
             )
         )
+        if self.robo_params.get('auto_stability_spectral_qc_mode') == (
+                SPECTRAL_QC_MODE_MONITOR_ONLY):
+            records['spectral_admissibility'] = (
+                build_stability_spectral_admissibility_records(
+                    records['raw_spectral_evidence'], self.robo_params
+                )
+            )
         for row_group in (
                 records['timing_rows'], records['trajectory_rows'],
                 records['well_metrics'], records['condition_summaries'],
@@ -33421,6 +33468,18 @@ class AutoContr(Controller):
                 'stability_debug_synthetic_evidence.csv',
                 records['debug_evidence_rows']
             ))
+        spectral_admissibility = records.get('spectral_admissibility', {})
+        if spectral_admissibility.get('mode') == SPECTRAL_QC_MODE_MONITOR_ONLY:
+            output_specs.extend([
+                (
+                    'stability_spectral_admissibility.csv',
+                    spectral_admissibility.get('per_well_rows', [])
+                ),
+                (
+                    'condition_spectral_admissibility_summary.csv',
+                    spectral_admissibility.get('condition_rows', [])
+                ),
+            ])
         output_paths = []
         for filename, rows in output_specs:
             output_paths.append(self._write_auto_stability_reporting_csv(
@@ -33490,6 +33549,16 @@ class AutoContr(Controller):
                 records.get('raw_spectral_evidence', {}).get(
                     'evidence_rows', []
                 )
+            ),
+            'spectral_admissibility_mode': spectral_admissibility.get(
+                'mode', 'off'
+            ),
+            'spectral_admissibility_well_count': len(
+                spectral_admissibility.get('per_well_rows', [])
+            ),
+            'spectral_admissibility_pass_count': sum(
+                bool(row.get('spectral_qc_passed'))
+                for row in spectral_admissibility.get('per_well_rows', [])
             ),
             'replicate_completeness_row_count': len(
                 records.get('dashboard_records', {}).get('replicate_rows', [])

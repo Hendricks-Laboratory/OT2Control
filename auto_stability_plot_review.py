@@ -127,6 +127,9 @@ def render_stability_plot_review_bundle(input_path, output_dir):
     from auto_stability_spectral_animation import (
         write_stability_spectral_animation_suite,
     )
+    from auto_stability_spectral_qc_plotting import (
+        write_stability_spectral_admissibility_plot_suite,
+    )
 
     records = load_stability_plot_review_bundle(input_path)
     paths = write_stability_plot_suite(
@@ -136,6 +139,9 @@ def render_stability_plot_review_bundle(input_path, output_dir):
         maximum_window_s=records.get('spectral_evidence_maximum_window_s'),
     )
     paths.extend(write_stability_spectral_evidence_plot_suite(records, output_dir))
+    paths.extend(write_stability_spectral_admissibility_plot_suite(
+        records, output_dir
+    ))
     paths.extend(write_stability_spectral_animation_suite(records, output_dir))
     paths.extend(write_stability_dashboard_plot_suite(records, output_dir))
     return paths

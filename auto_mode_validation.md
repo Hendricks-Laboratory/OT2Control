@@ -5541,4 +5541,60 @@ post-run plotting boundary.
 
 ---
 
+## Stage 14I — Nanocrystal spectral-admissibility QC (implemented; monitor-only)
+
+**Scope:** Stage 14I adds post-run, per-well spectral-admissibility evidence
+only. It does not alter a transfer, pipette mix, reader command, timing
+window, source/tip check, scheduler decision, condition eligibility,
+model-training record, companion model, optimizer, recipe selection, target
+stopping, or Auto-main/Pi packet.
+
+**Configuration:** older workbooks remain inert because
+`auto_stability_spectral_qc_mode` defaults to `off`. An explicit
+`monitor_only` setting requires the following Header values before any
+execution begins:
+
+- `auto_stability_admissible_peak_min_nm`;
+- `auto_stability_admissible_peak_max_nm` (strictly greater than the minimum);
+- existing `auto_stability_min_peak_absorbance` and
+  `auto_stability_max_peak_absorbance` (the latter strictly greater); and
+- `auto_stability_min_peak_prominence`.
+
+**Evidence contract:** for each logical well, the evaluator selects only the
+earliest observed spectrum whose complete reader interval is decision-eligible.
+It uses the existing immutable, blank-corrected native wavelength grid. It
+does not smooth, resample, interpolate, invent an endpoint, or substitute
+DEBUG companion spectra. Adjacent equal-height maxima are retained as one
+plateau and reported by its observed wavelength-centre descriptor; separated
+equal maxima, boundary peaks, out-of-range peaks, amplitude failures, low
+prominence, missing spectra, and missing decision-eligible spectra remain
+explicit, auditable statuses.
+
+**Outputs:** when explicitly enabled, final reporting writes
+`pr_data/stability/stability_spectral_admissibility.csv`,
+`condition_spectral_admissibility_summary.csv`, and
+`Plots/stability/spectral_evidence/spectral_admissibility_monitor_only.png`.
+The condition table reports counts only and is labelled
+`monitor_only_not_gated`. The per-well animation-frame manifest identifies the
+single frame used as that well's QC snapshot; all other frames remain
+non-snapshots. The immutable plot-review bundle carries the same records, so
+the figure can be regenerated without reader files, a controller, or
+chemistry.
+
+**Verification:** Python 3.9 compilation, AST parsing, duplicate-method
+detection, focused parser/QC/animation/review tests, and the complete local
+hardware-free suite passed (`611` tests). The QC evaluator was additionally
+run against the immutable `RTG_019_STABILITY_MONITOR_1` review bundle with
+deliberately broad *test-only* bounds; all six stored wells produced a status
+and the monitor-only summary figure rendered. That check validates data flow
+and rendering only; it does not establish scientific admissibility thresholds
+for the chemistry and does not clear physical operation.
+
+**Next decision stage:** Stage 14J must compare the candidate stability
+responses against the monitor-only chemistry evidence, choose and version the
+production response only after scientific review, and only then permit a
+separate proposal to use spectral-admissibility QC as a condition/model gate.
+
+---
+
 # End of Auto Mode Validation Notes

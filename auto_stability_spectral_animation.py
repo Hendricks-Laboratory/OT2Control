@@ -59,7 +59,7 @@ def _exact_difference_points(baseline_points, current_points):
     ], 'exact_shared_wavelengths'
 
 
-def _frame_manifest_rows(wellname, rows, animation_path):
+def _frame_manifest_rows(wellname, rows, animation_path, qc_rows_by_pair):
     '''Build auditable frame metadata without altering raw evidence rows.'''
     baseline = rows[0]
     baseline_scan_id = str(baseline.get('raw_scan_id', '')).strip()
@@ -68,6 +68,9 @@ def _frame_manifest_rows(wellname, rows, animation_path):
         difference_points, difference_status = _exact_difference_points(
             baseline['_points'], row['_points']
         )
+        qc_row = qc_rows_by_pair.get((
+            wellname, str(row.get('raw_scan_id', '')).strip()
+        ), {})
         manifest_rows.append({
             'wellname': wellname,
             'frame_index': frame_index,
@@ -79,12 +82,16 @@ def _frame_manifest_rows(wellname, rows, animation_path):
             'baseline_raw_scan_id': baseline_scan_id,
             'difference_status': difference_status,
             'difference_point_count': len(difference_points),
+            'is_spectral_qc_snapshot': bool(qc_row),
+            'spectral_qc_status': qc_row.get('spectral_qc_status', ''),
+            'spectral_qc_passed': qc_row.get('spectral_qc_passed', ''),
             'animation_path': animation_path,
         })
     return manifest_rows
 
 
-def _render_well_animation(wellname, rows, output_path, debug_companion_active):
+def _render_well_animation(
+        wellname, rows, output_path, debug_companion_active, qc_rows_by_pair):
     '''Render one paired raw-overlay and exact-difference GIF for one well.'''
     all_wavelengths = [
         wavelength for row in rows for wavelength, unused_absorbance in row['_points']
@@ -173,11 +180,19 @@ def _render_well_animation(wellname, rows, output_path, debug_companion_active):
                 difference_axis.grid(alpha=0.18)
 
                 state = 'decision-eligible' if row['_eligible'] else 'audit-only'
+                qc_row = qc_rows_by_pair.get((
+                    wellname, str(row.get('raw_scan_id', '')).strip()
+                ), {})
+                qc_suffix = ''
+                if qc_row:
+                    qc_suffix = ' — spectral QC: {}'.format(
+                        qc_row.get('spectral_qc_status', 'unknown')
+                    )
                 figure.suptitle(
-                    '{} — frame {}/{} — scan {} — {:.1f} s — {}'.format(
+                    '{} — frame {}/{} — scan {} — {:.1f} s — {}{}'.format(
                         wellname, frame_index, len(rows),
                         str(row.get('raw_scan_id', '')).strip() or '?',
-                        row['_elapsed_s'], state,
+                        row['_elapsed_s'], state, qc_suffix,
                     ), fontsize=12,
                 )
                 figure.text(0.5, 0.02, notice, ha='center', va='bottom',
@@ -194,7 +209,9 @@ def _write_frame_manifest(rows, output_path):
         'wellname', 'frame_index', 'frame_count', 'raw_scan_id',
         'elapsed_s_from_trigger_to_scan_start', 'reader_location',
         'metric_eligible_interval', 'baseline_raw_scan_id',
-        'difference_status', 'difference_point_count', 'animation_path',
+        'difference_status', 'difference_point_count',
+        'is_spectral_qc_snapshot', 'spectral_qc_status',
+        'spectral_qc_passed', 'animation_path',
     ]
     with open(output_path, 'w', newline='', encoding='utf-8') as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
@@ -215,6 +232,17 @@ def write_stability_spectral_animation_suite(records, output_dir):
         os.makedirs(animation_dir)
     paths = []
     manifest_rows = []
+    qc_rows_by_pair = {}
+    admissibility = records.get('spectral_admissibility', {})
+    for source_row in admissibility.get('per_well_rows', []):
+        if not isinstance(source_row, dict):
+            continue
+        wellname = str(source_row.get('wellname', '')).strip()
+        raw_scan_id = str(source_row.get(
+            'spectral_qc_snapshot_raw_scan_id', ''
+        )).strip()
+        if wellname and raw_scan_id:
+            qc_rows_by_pair[(wellname, raw_scan_id)] = dict(source_row)
     for wellname in sorted(plot_data['by_well']):
         rows = plot_data['by_well'][wellname]
         output_path = os.path.join(
@@ -226,9 +254,12 @@ def write_stability_spectral_animation_suite(records, output_dir):
         _render_well_animation(
             wellname, rows, output_path,
             plot_data['debug_companion_active'],
+            qc_rows_by_pair,
         )
         paths.append(output_path)
-        manifest_rows.extend(_frame_manifest_rows(wellname, rows, output_path))
+        manifest_rows.extend(_frame_manifest_rows(
+            wellname, rows, output_path, qc_rows_by_pair
+        ))
     paths.append(_write_frame_manifest(
         manifest_rows,
         os.path.join(animation_dir, 'stability_spectral_animation_frames.csv'),

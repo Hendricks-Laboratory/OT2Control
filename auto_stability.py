@@ -51,6 +51,11 @@ STABILITY_DEBUG_MODE_SYNTHETIC_COMPANION_EVIDENCE = (
     'synthetic_companion_evidence'
 )
 
+# Stage 14I is reporting-only.  This separate default-off control makes clear
+# that spectral-admissibility evidence is not yet a model or execution gate.
+STABILITY_SPECTRAL_QC_MODE_OFF = 'off'
+STABILITY_SPECTRAL_QC_MODE_MONITOR_ONLY = 'monitor_only'
+
 METRIC_STATUS_ELIGIBLE = 'eligible'
 METRIC_STATUS_INSUFFICIENT_OBSERVATIONS = 'insufficient_observations'
 METRIC_STATUS_LOW_SIGNAL = 'low_signal'
@@ -226,6 +231,10 @@ def parse_auto_stability_header_settings(header_values):
             'auto_stability_max_observation_window_s': None,
             'auto_stability_retirement_policy': None,
             'auto_stability_plateau_max_absorbance_slope_per_s': None,
+            'auto_stability_spectral_qc_mode': STABILITY_SPECTRAL_QC_MODE_OFF,
+            'auto_stability_admissible_peak_min_nm': None,
+            'auto_stability_admissible_peak_max_nm': None,
+            'auto_stability_min_peak_prominence': None,
         }
 
     trigger_reagent = canonical_reagent_name(
@@ -346,6 +355,50 @@ def parse_auto_stability_header_settings(header_values):
         'auto_stability_min_peak_absorbance'
     )
 
+    raw_spectral_qc_mode = _canonical_token(
+        header_values.get(
+            'auto_stability_spectral_qc_mode',
+            STABILITY_SPECTRAL_QC_MODE_OFF
+        )
+    )
+    spectral_qc_mode_aliases = {
+        '': STABILITY_SPECTRAL_QC_MODE_OFF,
+        'off': STABILITY_SPECTRAL_QC_MODE_OFF,
+        'none': STABILITY_SPECTRAL_QC_MODE_OFF,
+        'false': STABILITY_SPECTRAL_QC_MODE_OFF,
+        '0': STABILITY_SPECTRAL_QC_MODE_OFF,
+        'monitor_only': STABILITY_SPECTRAL_QC_MODE_MONITOR_ONLY,
+        'monitor': STABILITY_SPECTRAL_QC_MODE_MONITOR_ONLY,
+    }
+    if raw_spectral_qc_mode not in spectral_qc_mode_aliases:
+        raise AutoStabilityValidationError(
+            'Header value auto_stability_spectral_qc_mode must be off or '
+            'monitor_only. Received: {!r}.'.format(raw_spectral_qc_mode)
+        )
+    spectral_qc_mode = spectral_qc_mode_aliases[raw_spectral_qc_mode]
+    admissible_peak_min_nm = None
+    admissible_peak_max_nm = None
+    min_peak_prominence = None
+    if spectral_qc_mode == STABILITY_SPECTRAL_QC_MODE_MONITOR_ONLY:
+        admissible_peak_min_nm = _parse_positive_finite(
+            header_values.get('auto_stability_admissible_peak_min_nm'),
+            'auto_stability_admissible_peak_min_nm'
+        )
+        admissible_peak_max_nm = _parse_positive_finite(
+            header_values.get('auto_stability_admissible_peak_max_nm'),
+            'auto_stability_admissible_peak_max_nm'
+        )
+        if admissible_peak_max_nm <= admissible_peak_min_nm:
+            raise AutoStabilityValidationError(
+                'Header value auto_stability_admissible_peak_max_nm must be '
+                'strictly greater than '
+                'auto_stability_admissible_peak_min_nm.'
+            )
+        min_peak_prominence = _parse_positive_finite(
+            header_values.get('auto_stability_min_peak_prominence'),
+            'auto_stability_min_peak_prominence'
+        )
+
     max_peak_absorbance = None
     signal_confidence_z = None
     if mode == STABILITY_MODE_STABILITY_ONLY:
@@ -363,6 +416,17 @@ def parse_auto_stability_header_settings(header_values):
             header_values.get('auto_stability_signal_confidence_z'),
             'auto_stability_signal_confidence_z'
         )
+    elif spectral_qc_mode == STABILITY_SPECTRAL_QC_MODE_MONITOR_ONLY:
+        max_peak_absorbance = _parse_positive_finite(
+            header_values.get('auto_stability_max_peak_absorbance'),
+            'auto_stability_max_peak_absorbance'
+        )
+        if max_peak_absorbance <= min_peak_absorbance:
+            raise AutoStabilityValidationError(
+                'Header value auto_stability_max_peak_absorbance must be '
+                'strictly greater than auto_stability_min_peak_absorbance '
+                'when spectral-admissibility QC is monitor_only.'
+            )
 
     if (
             mixing_mode == STABILITY_MIXING_MODE_PLATE_SHAKE
@@ -494,6 +558,10 @@ def parse_auto_stability_header_settings(header_values):
         'auto_stability_plateau_max_absorbance_slope_per_s': (
             plateau_max_absorbance_slope_per_s
         ),
+        'auto_stability_spectral_qc_mode': spectral_qc_mode,
+        'auto_stability_admissible_peak_min_nm': admissible_peak_min_nm,
+        'auto_stability_admissible_peak_max_nm': admissible_peak_max_nm,
+        'auto_stability_min_peak_prominence': min_peak_prominence,
     }
 
 
