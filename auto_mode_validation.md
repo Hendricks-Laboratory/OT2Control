@@ -5597,4 +5597,32 @@ separate proposal to use spectral-admissibility QC as a condition/model gate.
 
 ---
 
+## Stage 14J1 — Offline chemistry metric comparison
+
+Implemented an isolated, explicitly parameterized comparison of saved raw-reader
+well trajectories. It evaluates the legacy post-peak tail-minimum rate,
+fixed-horizon raw loss, normalized retention, log-loss rate, and robust
+post-peak slope. A reader interval must finish inside the trigger-based decision
+window; endpoint horizon and tolerance are separately specified relative to the
+observed peak. No missing endpoint is interpolated, and conditions with missing
+replicate metrics are not ranked. Optional supplied Stage 14I QC evidence is
+display-only, not a filter. The offline tool writes well and condition CSVs,
+parameter/input-hash metadata, a report and an exploratory figure to a new
+output directory. It does not change controller, optimizer, Pi, hardware,
+workbook, or production response behavior.
+
+An exploratory RTG_019 comparison used its recorded 1800 s window and 0.1
+minimum peak, with provisional 300 s post-peak horizon and 60 s tolerance.
+One of three wells in condition 0 lacked an endpoint within that window, so
+fixed-horizon condition comparison is incomplete. Legacy and robust-slope
+comparisons ranked condition 0 ahead of condition 1 on this one run. These
+choices and findings are exploratory, not validation of any production metric,
+chemistry QC threshold, or closed-loop optimization. A broader sensitivity
+review and scientific decision remain before activation.
+
+Python 3.9 compilation and 13 focused hardware-free tests passed. No water or
+chemistry experiment was run as part of this offline stage.
+
+---
+
 # End of Auto Mode Validation Notes
