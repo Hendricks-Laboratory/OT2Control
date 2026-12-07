@@ -5899,6 +5899,40 @@ environment does not replicate every lab-PC production dependency. This is
 software validation only: a combined-file/real-data review and an explicitly
 approved supervised validation plan remain before deployment or chemistry.
 
+**Stage 14J6 — flat-trace and uncertainty study:** added the isolated,
+hardware-free `auto_stability_flat_trace_study.py` study and the research
+record `docs/codex/STAGE_14J6_FLAT_TRACE_STUDY.md`. The deterministic
+simulation used saved 14C2 water-run timing only (not its synthetic DEBUG
+absorbance as measurement noise), seed 1423 and 120 simulated three-well
+conditions per scenario cell. It compares the actual v2 per-well response,
+an uncertainty interval for a prespecified signed first/second-scan change,
+and an illustrative fixed-pair censored-normal likelihood. These estimands
+are different; the censoring diagnostic is not a v2 peak-selection likelihood
+or a censored GP. Missing endpoints never become zero, and all-censored
+samples have no fabricated finite maximum-likelihood estimate.
+
+Under the explicitly simulated assumptions and an illustrative 0.01
+absorbance threshold, 0–0.8% of flat three-well conditions were v2-complete
+in the four independent-noise/no-drift cells. The nominal fixed-pair 95%
+intervals covered their own simulated fixed-pair truth 95.0–96.4% of the
+wells in those cells, where the noise model was assumed known. This is not
+laboratory coverage or evidence that the fixed-pair response measures
+post-formation stability. RTG_019 reanalysis with illustrative thresholds
+0.002, 0.005, 0.01 and 0.02 absorbance returned respectively 6, 6, 4 and 1
+eligible wells of six; no spectral QC was reapplied. These are post hoc
+sensitivity results, not instrument detection limits or validated chemistry.
+
+Recommendation: preserve conservative live v2 behavior until a noise-aware
+approach models the actual peak-selection mechanism and is tested using
+measured reader variability. The companion research note outlines a
+reference-scan study for later lab approval; no reference experiment was
+run. The study changes no live controller, optimizer, spreadsheet, Auto-main,
+packet or physical operation. Python 3.9 compilation and seven focused tests
+passed; the hardware-free regression suite passed 657 tests. Matplotlib and
+related dependency deprecation warnings appeared on an unsuppressed focused
+run. Generated package tables are reproducible for a fixed seed and source
+files. The test-only local environment is not identical to lab deployment.
+
 ---
 
 # End of Auto Mode Validation Notes
