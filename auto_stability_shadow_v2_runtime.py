@@ -3,6 +3,7 @@
 import copy
 import json
 import math
+import re
 
 from auto_stability_response_v2 import StabilityResponseValidationError
 from auto_stability_response_v2_evidence import build_v2_evidence
@@ -19,10 +20,76 @@ def _list(value):
     return parsed if isinstance(parsed, list) else []
 
 
+def _reader_location(value):
+    '''Canonicalize reader coordinates without applying robot coordinate translation.'''
+    match = re.fullmatch(r'([A-H])0*([1-9]|1[0-2])', str(value or '').strip().upper())
+    if not match:
+        raise StabilityResponseValidationError('A physical 96-well reader location is required')
+    return match.group(1) + str(int(match.group(2)))
+
+
+def _require_physical_identity(records, expected, physical_metadata, batch_number):
+    '''Fail closed when current-run condition, observer and scan locations disagree.'''
+    expected_by_well = {}
+    used_physical_identities = set()
+    for condition, wells in expected.items():
+        metadata = physical_metadata[condition]
+        locations = metadata['replicate_well_locations']
+        generations = metadata['replicate_plate_generations']
+        if len(locations) != len(wells) or len(generations) != len(wells):
+            raise StabilityResponseValidationError('Complete replicate reader locations and plate generations are required')
+        for well, location, generation in zip(wells, locations, generations):
+            if isinstance(generation, bool) or not str(generation).isdigit():
+                raise StabilityResponseValidationError('A nonnegative physical plate generation is required')
+            identity = (_reader_location(location), int(generation))
+            if identity in used_physical_identities:
+                raise StabilityResponseValidationError('Distinct v2 wells cannot share a physical plate location')
+            used_physical_identities.add(identity)
+            expected_by_well[well] = identity
+    if len({identity[1] for identity in used_physical_identities}) != 1:
+        raise StabilityResponseValidationError('A v2 batch cannot span physical plate generations')
+    registered = set()
+    for row in records.get('lifecycle_rows', []):
+        if row.get('event_type') != 'stage13_physical_identity_registered':
+            continue
+        well = str(row.get('wellname') or '').strip()
+        if well not in expected_by_well:
+            continue
+        generation = str(row.get('plate_generation', '')).strip()
+        registered_location = _reader_location(row.get('reader_location'))
+        if (str(row.get('batch_number', '')).strip() != str(batch_number)
+                or not generation.isdigit()
+                or (registered_location, int(generation)) != expected_by_well[well]):
+            raise StabilityResponseValidationError(
+                'Registered physical well identity disagrees with condition {}: '
+                'expected location/generation {} and batch {}, recorded {}/{}/{}.'.format(
+                    well, expected_by_well[well], batch_number, registered_location,
+                    generation, row.get('batch_number', '')))
+        registered.add(well)
+    if registered != set(expected_by_well):
+        raise StabilityResponseValidationError('Missing registered physical well identity for v2 evidence: {}'.format(
+            ', '.join(sorted(set(expected_by_well) - registered))))
+    evidence = records.get('raw_spectral_evidence') or {}
+    for row in evidence.get('evidence_rows', []):
+        well = str(row.get('wellname') or '').strip()
+        if well not in expected_by_well:
+            continue
+        eligible = str(row.get('metric_eligible_interval', '')).strip().lower()
+        if eligible in ('true', '1'):
+            if str(row.get('batch_number', '')).strip() != str(batch_number):
+                raise StabilityResponseValidationError('Reader scan batch disagrees with condition {}'.format(well))
+            scan_location = _reader_location(row.get('reader_location'))
+            if scan_location != expected_by_well[well][0]:
+                raise StabilityResponseValidationError(
+                    'Reader scan location disagrees with condition {}: expected {}, recorded {}.'.format(
+                        well, expected_by_well[well][0], scan_location))
+
+
 def build_shadow_batch_snapshots(records, condition_rows, batch_number,
                                  variable_reagents, minimums, maximums,
                                  response_settings, qc_settings,
-                                 max_replicate_log10_sd, expected_replicates):
+                                 max_replicate_log10_sd, expected_replicates,
+                                 require_physical_identity=False):
     '''Build candidate snapshots without touching a controller or prior state.'''
     names = [str(name).strip() for name in variable_reagents]
     if not names or len(names) != len(set(names)) or any(not name for name in names):
@@ -68,6 +135,8 @@ def build_shadow_batch_snapshots(records, condition_rows, batch_number,
         }
     if not expected:
         raise StabilityResponseValidationError('No current-batch conditions to freeze')
+    if require_physical_identity:
+        _require_physical_identity(records, expected, physical_metadata, batch_number)
     evidence = build_v2_evidence(records, expected, response_settings, qc_settings,
                                  max_replicate_log10_sd)
     snapshots = {}

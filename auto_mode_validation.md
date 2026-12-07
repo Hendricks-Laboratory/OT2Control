@@ -5963,6 +5963,54 @@ tests passed. Local package warnings and nonidentical lab-PC dependencies
 remain. Source hashes and all synthetic scenario outputs are saved in the
 temporary review package; the research note records the limitations.
 
+**Stage 14J8 — closed-loop v2 readiness review:** traced configuration,
+decision snapshots, raw evidence, QC, model histories, selection, reporting,
+feasibility and the local PC/Pi contract. Found that v2 could accept an
+otherwise-valid logical well whose raw reader location disagreed with the
+condition's recorded physical coordinate. This was demonstrated with
+synthetic evidence; it is not evidence of an actual historical mismatch.
+
+The v2 controller path now verifies recorded replicate reader locations and
+plate generations against observer registration and eligible raw scans,
+including batch identity. It rejects duplicate physical locations and a
+batch spanning plate generations. Reader coordinates are normalized only
+for equivalent formats; no robot-coordinate transform or motion was changed.
+The check applies to shadow and active v2 and is failure-isolated from
+legacy selection; an active-v2 failure blocks subsequent v2 recipe selection.
+
+The RTG_019 monitor data (38 raw scans) and 14C2 water raw scans (13) passed
+the strict offline identity check and decision-window reconstruction. The
+water run originally used DEBUG synthetic companion data; raw replay is a
+counterfactual identity/timing check, not a live-v2 or chemistry test.
+RTG_019 supplied only one v2-eligible condition under illustrative settings,
+so it did not fit or demonstrate a chemistry model.
+
+An isolated synthetic integration test drove two seed conditions through
+raw-evidence/QC processing, both real local GP backends, the existing
+constrained selector, a later synthetic batch using the selected recipe, and
+cumulative model refresh. A mismatched scan location caused a sticky v2
+failure and blocked the next selection. Its physical-feasibility callback is
+stubbed; no physical protocol was simulated. Local Auto-main c2b21b5 and
+Auto-RTG post/pre-trigger mix packet IDs, ghost registrations, request and
+acknowledgement field sets were compared read-only and matched. The deployed
+Pi version and real movement were not checked.
+
+Python 3.9 compilation, AST/duplicate-method inspection and the complete
+hardware-free suite passed (665 tests). The local test environment differs
+from lab-PC production dependencies; focused runs displayed existing paramz
+deprecation warnings. No protected baseline, credentials or hardware were
+accessed. The unrelated untracked `optimizers 2.py` was not changed.
+
+A short supervised water debug is recommended to exercise the new live-v2
+controller route and evidence guard. Water's expected low signal cannot
+validate v2 GP fitting or chemistry; an explicit insufficient-evidence stop
+is a possible successful debug outcome. The newer optional pre-trigger mix
+is a separate movement and should be left off for a narrow first test unless
+its own deployed compatibility and supervised movement validation have been
+completed. Scientific thresholds, crystal identity and chemical closed-loop
+performance remain open. Details are in
+`docs/codex/STAGE_14J8_CLOSED_LOOP_REVIEW.md`.
+
 ---
 
 # End of Auto Mode Validation Notes

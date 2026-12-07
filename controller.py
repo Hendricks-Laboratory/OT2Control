@@ -8324,6 +8324,7 @@ class AutoContr(Controller):
                 settings, self.robo_params,
                 self.robo_params['auto_stability_replicate_log10_loss_rate_sd_max'],
                 self.num_duplicates,
+                require_physical_identity=True,
             )
             merged = merge_shadow_snapshots(
                 self.auto_stability_shadow_v2_snapshots, batch_snapshots

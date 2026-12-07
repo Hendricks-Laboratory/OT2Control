@@ -39,6 +39,50 @@ def build(records):
 
 
 class ShadowRuntimeTests(unittest.TestCase):
+    def test_active_v2_requires_consistent_physical_identity_and_scan_mapping(self):
+        records = make_records()
+        wells = ['A1', 'A2', 'A3']
+        records['lifecycle_rows'] = [
+            {'event_type': 'stage13_physical_identity_registered', 'wellname': well,
+             'reader_location': well, 'plate_generation': '0', 'batch_number': '0'} for well in wells]
+        for row in records['raw_spectral_evidence']['evidence_rows']:
+            row['reader_location'] = row['wellname']
+            row['batch_number'] = 0
+        condition = {'origin_run_directory': 'run', 'batch_number': 0, 'reaction_number': 0,
+                     'replicate_sample_names': '["A1", "A2", "A3"]',
+                     'replicate_well_locations': '["A01", "A2", "A3"]',
+                     'replicate_plate_generations': '[0, 0, 0]',
+                     'silver_concentration': .1, 'bromide_concentration': .005}
+        def build_physical(value, row=condition):
+            return build_shadow_batch_snapshots(value, [row], 0, ['silver', 'bromide'],
+                [0, 0], [.2, .01], RESPONSE, QC, .2, 3, require_physical_identity=True)
+        self.assertEqual('eligible', build_physical(records)['run|0|0']['condition_summary']['status'])
+        bad = copy.deepcopy(records)
+        bad['raw_spectral_evidence']['evidence_rows'][0]['reader_location'] = 'H12'
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'scan location'):
+            build_physical(bad)
+        bad = copy.deepcopy(records)
+        bad['lifecycle_rows'][0]['plate_generation'] = '1'
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'physical well identity'):
+            build_physical(bad)
+        bad = copy.deepcopy(records)
+        bad['lifecycle_rows'] = []
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'Missing registered'):
+            build_physical(bad)
+        bad = copy.deepcopy(records)
+        bad['raw_spectral_evidence']['evidence_rows'][0]['batch_number'] = 1
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'scan batch'):
+            build_physical(bad)
+        missing = dict(condition, replicate_well_locations='[]')
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'Complete replicate'):
+            build_physical(records, missing)
+        duplicate = dict(condition, replicate_well_locations='["A1", "A1", "A3"]')
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'share a physical'):
+            build_physical(records, duplicate)
+        split = dict(condition, replicate_plate_generations='[0,1,0]')
+        with self.assertRaisesRegex(StabilityResponseValidationError, 'cannot span'):
+            build_physical(records, split)
+
     def test_freezes_condition_and_preserves_source(self):
         records = make_records()
         original = copy.deepcopy(records)
@@ -109,6 +153,8 @@ class ShadowRuntimeTests(unittest.TestCase):
         instance.auto_model_performance_rows = [
             {'origin_run_directory': 'run', 'batch_number': 0, 'reaction_number': 0,
              'replicate_sample_names': '["A1", "A2", "A3"]',
+             'replicate_well_locations': '["A1", "A2", "A3"]',
+             'replicate_plate_generations': '[0,0,0]',
              'silver_concentration': .1, 'bromide_concentration': .005}]
         instance.variable_reagents = ['silver', 'bromide']
         instance.min_conc, instance.max_conc, instance.num_duplicates = [0, 0], [.2, .01], 3
@@ -120,19 +166,49 @@ class ShadowRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             instance.out_path = directory
             legacy = instance.legacy_model
-            instance._refresh_auto_stability_shadow_v2(0, make_records())
+            complete = make_records()
+            complete['lifecycle_rows'] = [
+                {'event_type': 'stage13_physical_identity_registered', 'wellname': well,
+                 'reader_location': well, 'plate_generation': '0', 'batch_number': '0'} for well in ('A1','A2','A3')]
+            for row in complete['raw_spectral_evidence']['evidence_rows']:
+                row['reader_location'] = row['wellname']
+                row['batch_number'] = 0
+            instance._refresh_auto_stability_shadow_v2(0, complete)
             self.assertFalse(instance.auto_stability_shadow_v2_failed)
             self.assertIs(instance.legacy_model, legacy)
             root = Path(directory) / 'pr_data' / 'stability'
             self.assertTrue((root / 'stability_shadow_v2_snapshots.json').exists())
             self.assertTrue((root / 'stability_shadow_v2_model_status.csv').exists())
-            bad = make_records()
+            bad = copy.deepcopy(complete)
             bad['raw_spectral_evidence']['evidence_source'] = 'synthetic'
             instance._refresh_auto_stability_shadow_v2(0, bad)
             self.assertTrue(instance.auto_stability_shadow_v2_failed)
             self.assertIs(instance.legacy_model, legacy)
             with (root / 'stability_shadow_v2_model_status.csv').open() as handle:
                 self.assertEqual('shadow_failed', next(csv.DictReader(handle))['status'])
+            # The live-v2 controller must enforce the physical evidence guard,
+            # not merely expose it as an unused pure helper.
+            instance.robo_params['auto_stability_response_mode'] = 'normalized_v2'
+            instance.auto_stability_shadow_v2_snapshots = {}
+            instance.auto_stability_shadow_v2_model = None
+            instance.auto_stability_shadow_v2_failed = False
+            instance.auto_model_performance_rows[0].update(
+                replicate_well_locations='["A1", "A2", "A3"]',
+                replicate_plate_generations='[0,0,0]')
+            active = make_records()
+            active['lifecycle_rows'] = [
+                {'event_type': 'stage13_physical_identity_registered', 'wellname': well,
+                 'reader_location': well, 'plate_generation': '0', 'batch_number': '0'} for well in ('A1','A2','A3')]
+            for row in active['raw_spectral_evidence']['evidence_rows']:
+                row['reader_location'] = row['wellname']
+                row['batch_number'] = 0
+            instance._refresh_auto_stability_shadow_v2(0, active)
+            self.assertFalse(instance.auto_stability_shadow_v2_failed)
+            self.assertEqual('live_v2', instance.auto_stability_shadow_v2_summary['selection_role'])
+            active['raw_spectral_evidence']['evidence_rows'][0]['reader_location'] = 'H12'
+            instance._refresh_auto_stability_shadow_v2(0, active)
+            self.assertTrue(instance.auto_stability_shadow_v2_failed)
+            self.assertEqual('shadow_failed', instance.auto_stability_shadow_v2_summary['status'])
 
 
 if __name__ == '__main__':
