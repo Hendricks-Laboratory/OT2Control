@@ -5625,4 +5625,173 @@ chemistry experiment was run as part of this offline stage.
 
 ---
 
+## Stage 14J2 — Stability objective and spectral-analysis research (in progress)
+
+**Purpose:** conduct a dedicated evidence-led review before selecting a
+provisional closed-loop response. This stage considers the RTG_019 chemistry
+evidence, the existing offline metric study, the Kenis group's published
+methods, and any additional methods/code its researchers choose to share.
+It does not itself approve a metric, modify the controller, optimizer, reader,
+Pi, workbook, physical protocol, or claim chemistry validation.
+
+**Initial literature findings:** Vikram et al. (2021), DOI
+10.1039/d1nr05497j, fitted InP absorption spectra with a mixture of Gaussian
+functions and used fitted peak position and FWHM in an autonomous flow
+workflow. Xu et al. (2024), DOI 10.1021/acs.chemmater.3c02751, reported a
+half-Gaussian fit to the lowest-energy absorption peak or shoulder for CdSe,
+tracked absorption and emission peaks and widths, and explicitly discussed
+insufficient signals and biases from overlapping absorption. These are
+semiconductor quantum-dot studies; their peak models, thresholds, and
+interpretations cannot be assumed valid for this project's silver
+nanocrystals. The 2024 paper points to the public repository
+https://github.com/AutonomousWorkflows/CdSe_ML; its actual fitting implementation,
+provenance, license, and relevance remain to be assessed before reuse.
+
+**Current implementation limitation:** the existing FWHM extractor accepts
+only one strict interior local maximum and linearly interpolates half-height
+crossings within observed brackets. RTG_019's existing feature export records
+no defined FWHM; nonunique maxima or additional local peaks caused rejection.
+This is evidence that the current rule is restrictive, not proof that a fitted
+width is scientifically reliable. Blank-corrected spectra and scan evidence
+remain unchanged.
+
+**Research plan:** investigate candidate peak-selection, baseline, smoothing,
+fitting and width methods on synthetic ground truth and immutable RTG_019
+spectra, including peaks/shoulders, multiple maxima, clipped/boundary peaks,
+noise, blank mismatch, and fit uncertainty. Compare raw versus normalized
+post-peak objectives under unequal timing, late peaks, missing endpoints,
+no-decline/censored observations, and replicate variability; assess wavelength
+drift and shape/width separately from amplitude. Compare results against manual
+review and any external methods received, preserving attribution and license
+requirements. Document method-specific limitations, extrapolation, and
+uncertainty; no method or fit may be presented as a validated particle-size
+distribution without independent evidence.
+
+**Exit:** provide a versioned, reviewable scientific decision memo and a
+bounded implementation plan for approval. The memo must separate observations,
+inferences, synthetic tests, and unverified assumptions; explain what can be
+deployed provisionally and what needs later chemistry validation. No additional
+hardware run is required solely to begin this research.
+
+**Initial RTG_019 sensitivity audit:** re-evaluated the immutable well
+trajectories with the existing offline comparison at the recorded 1800 s
+trigger-based decision window and minimum absorbance 0.1. For post-peak
+horizons/tolerances of 120 +/- 30 s and 180 +/- 60 s, all six wells supplied
+eligible observed endpoints. At 300 +/- 60 s, five of six did. In this one
+run, both normalized retention and log-loss rate ranked condition 0 ahead of
+condition 1 for the two fully available settings. For 120 +/- 30 s, the actual
+peak-to-endpoint intervals were approximately 104.6–111.2 s. These are
+retrospective, post hoc results from two conditions and are not independent
+validation or justification for a fixed production horizon.
+
+**Important correction to the earlier candidate description:** retention and
+time-normalized log-loss rate do not necessarily yield the same ranking when
+actual endpoint intervals differ. They are monotonically equivalent only when
+the comparison interval is the same. The apparent peak in this offline study
+is chosen over the complete decision window, so it is a retrospective maximum;
+it must not be assumed knowable in real time. A future scheduler needs an
+explicit, tested peak-confirmation/revision policy or a different fixed-time
+contract, and must not silently use future information for earlier decisions.
+No-decline/censoring, noise bias from selecting a maximum, effective observation
+windows, and resource/timing feasibility remain decision issues.
+
+**Stage 14J3 research begun:** see
+`docs/codex/STAGE_14J3_RESPONSE_RESEARCH.md` for the initial response-study
+memo, timing sensitivity table, and an explicitly synthetic maximum-selection
+bias experiment. In that illustrative simulation, 2,574 of 3,000 flat
+underlying trajectories were labeled eligible despite no real decay. This
+does not estimate the laboratory reader's noise; it shows why a noise-aware
+no-decline/censoring policy is required before activating the objective. The
+candidate response remains unapproved. Python 3.9 focused Stage 14G and 14J1
+tests passed (20 tests); no live behavior was changed or hardware run.
+
+**Stage 14J3 follow-up:** expanded the illustrative flat-signal simulation
+across amplitudes, absolute noise and serial correlation. Normalization did
+not remove relative-noise sensitivity: weaker flat signals had larger
+apparent fractional loss under the simulated fixed absolute noise. A separate
+fixed-pair signed-rate simulation illustrates the bias/variance tradeoff but
+does not establish that fixed-time pairs isolate post-formation stability.
+An exploratory SciPy half-prominence-width diagnostic on the 102 saved
+RTG_019 spectra generated candidate widths, but these are not validated FWHM,
+are not Kenis-group fits, and must not be used in an optimizer. See the 14J3
+memo for parameters, counts and limitations. No production metric is selected.
+
+**Stage 14J3 expanded review:** compared fixed-reference and moving-peak
+retention on the six saved 120 +/- 30 s chemistry pairs. In two wells the
+fixed-reference absorbance fell while separately selected moving-peak height
+increased; fixed-wavelength loss includes spectral motion and must not be
+interpreted as particle loss alone. Visually reviewed the saved spectra and
+performed a limited illustrative one-Gaussian fit; those fits are not
+validated FWHM or a particle-size determination. The research memo now
+contains a two-part implementation plan and validation gates for approval.
+The published CdSe repository was located, but its peak-fitting routine and
+license have not been verified. No external code was executed or incorporated;
+no production code, physical behavior, or model target was changed.
+
+**Approved response implementation — in progress:** added isolated
+`auto_stability_response_v2.py` with a versioned fixed-reference post-peak
+log-retention candidate, explicit full-reader-interval/decision-window checks,
+an explicitly supplied minimum detectable decline, no numeric score for
+below-detection or missing endpoints, and the unchanged legacy comparator.
+The condition summary rejects missing or failed spectral QC, mismatched QC
+well/scan identity, mixed response configurations, incomplete replicates and
+excessive replicate variability. This is not connected to the controller,
+optimizer, workbook, Pi or robot and does not yet implement the approved
+end-to-end response/versioned model handoff. Stage 14I QC is not a proven
+nanocrystal-identity test. The full response policy and its configured
+detection threshold require scientific review before production use.
+
+An exploratory saved RTG_019 replay used H=120 s, tolerance=30 s, decision
+window 1800 s, absorbance bounds 0.1–2.0 and an arbitrary 0.01 absorbance
+detection threshold. Four wells returned numeric rates; two were censored.
+The threshold is not measured instrument noise, and this replay did not apply
+production spectral QC. A condition requiring every replicate would therefore
+remain incomplete. This is a feasibility warning, not an approved parameter
+choice. The focused v2 unit tests passed under Python 3.9. A full hardware-free
+suite passed 623 tests before the final QC-binding/legacy-comparator refinements;
+the focused v2 tests passed again after those refinements. Further integration,
+full final regressions and review remain required.
+
+**Continuation — isolated evidence adapter and shadow model:** added
+`auto_stability_response_v2_evidence.py`, which derives responses from
+explicit raw-reader spectra, matches condition/well/scan/timestamp identities,
+rejects synthetic trajectory references, and binds Stage 14I QC to each
+well's first decision-eligible scan. It retains missing raw reference points
+as incomplete rather than substituting them. Explicit response, QC and
+replicate settings receive a SHA-256 policy identity.
+
+Added `auto_stability_response_v2_model.py`, an isolated shadow-model wrapper
+using the established GP as a numerical backend. It binds each condition to
+an explicitly supplied normalized recipe, forbids duplicate identities,
+version/policy mixing, removed or rescored accepted history, and preserves
+the previous backend on a failed refresh. The external target is labeled
+`log10(normalized_log_loss_rate_per_s)` rather than the legacy absolute-loss
+units. It does not propose recipes and has no controller/optimizer call site.
+The adapter and model are not a live integration or deployment clearance.
+
+The saved RTG_019 review bundle passed through the new adapter using broad
+test-only QC bounds, an illustrative 0.01 absorbance detection threshold,
+and synthetic recipes supplied solely for plumbing. One of two conditions
+remained incomplete due to two censored wells; the shadow GP correctly
+reported insufficient observations with only one accepted condition. Those
+settings and synthetic recipes must not be interpreted as a chemistry result
+or calibrated policy. Python 3.9 compilation and 53 focused response, evidence,
+shadow-model, existing model, QC and reporting tests passed; an actual GPy
+backend test covered cumulative synthetic fitting and finite prediction/SD.
+Final full-suite and cross-branch review, snapshot persistence, configuration,
+reporting and live model/selection integration remain required.
+
+**Offline checkpoint:** the adapter now checks that the fixed reference is
+the first eligible trajectory peak and an actual maximum in the matched raw
+spectrum. A synthetic end-to-end test exercises raw spectra through QC,
+condition aggregation and an actual two-condition shadow GP. The 635-test
+hardware-free suite passed before the final first-peak verification and the
+last end-to-end test; the 21 focused new response/evidence/model tests passed
+after those changes. The earlier immutable RTG_019 bundle was replayed again
+after the first-peak check and retained the same one-accepted-condition result
+under explicitly test-only settings. Dependency deprecation warnings remain.
+No full final suite has yet been rerun after the latest verification changes.
+
+---
+
 # End of Auto Mode Validation Notes
