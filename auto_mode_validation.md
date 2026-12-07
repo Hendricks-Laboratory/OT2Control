@@ -5831,6 +5831,39 @@ integration before a combined controlled water/chemistry checkpoint is
 planned; do not claim that this stage alone validates chemistry or authorizes
 autonomous use of the v2 model.
 
+**14J4 saved-data integration review:** replayed the actual saved RTG_019
+chemistry manifest, 38 reader files, performance rows and 1800-second
+decision window using extracted existing reader parsing/blank correction,
+the production reporting/evidence builders, v2 shadow snapshot functions,
+and extracted controller export methods without initializing hardware. All
+38 scan files loaded with no reported load errors. For both conditions,
+rebuilding the v2 snapshot from scans present by the last replicate's
+decision boundary matched reconstruction from all final scans. With
+illustrative H=120 s, tolerance=30 s, detection limit=0.01 absorbance,
+amplitude range 0.1–2.0, wavelength range 350–900 nm, prominence 0.005,
+replicate SD limit 0.2, and test-only recipe-normalization bounds, one
+three-well condition was eligible; the other was incomplete because two
+wells were below the illustrative decline-detection threshold. The isolated
+controller exports produced the snapshot and four audit CSVs and correctly
+reported insufficient observations for a fitted shadow GP. These choices
+are exploratory, post hoc, not calibrated instrument-noise limits, and do
+not establish chemical stability or validate an optimization ranking.
+
+The DEBUGRTG_STAGE14C2_ADAPTIVE_WATER_3 raw reader files were also replayed:
+13/13 loaded, and decision-boundary reconstructions matched final-data
+reconstructions for both batches. All three conditions were ineligible
+under those same illustrative spectral gates; water is not chemical evidence.
+That original run used synthetic companion DEBUG evidence, so replay of its
+separately saved raw spectra is an offline counterfactual, not a claim that
+the current raw-only shadow mode could have been enabled in that run. The
+14G3B monitor-water run has two replicates per condition and is not a valid
+three-replicate stability-only shadow integration test. RTG_019 itself was
+also monitor-only, so its extracted-method replay is not a top-level live
+cross-batch execution. Physical deployment, live snapshot sequencing and
+a GP fit from multiple QC-eligible real chemistry conditions remain untested.
+No source-code defect was established by these replays; no controller,
+optimizer, packet or physical behavior was changed in this review.
+
 ---
 
 # End of Auto Mode Validation Notes
