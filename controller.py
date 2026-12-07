@@ -5924,6 +5924,11 @@ class AutoContr(Controller):
         # run, and are the only stability evidence that may reach a
         # cross-batch companion-model refresh.
         self.auto_stability_decision_snapshots = {}
+        # The v2 model is strictly observational and cannot select recipes.
+        self.auto_stability_shadow_v2_snapshots = {}
+        self.auto_stability_shadow_v2_model = None
+        self.auto_stability_shadow_v2_summary = None
+        self.auto_stability_shadow_v2_failed = False
         # Stage 10B keeps only local, conservative evidence for an unexpected
         # interruption after physical work may have begun. These values never
         # authorize automatic retry, continuation, or model updates.
@@ -5982,6 +5987,12 @@ class AutoContr(Controller):
             for row in self.header_data[1:]
         }
         stability_settings = parse_auto_stability_header_settings(header_dict)
+        # Validate the opt-in observational v2 pathway before any hardware
+        # connection; missing rows remain strictly inert for older workbooks.
+        from auto_stability_shadow_v2_config import parse_shadow_v2_config
+        stability_settings.update(parse_shadow_v2_config(
+            header_dict, stability_settings
+        ))
 
         if stability_settings['auto_stability_mode'] in (
                 STABILITY_MODE_MONITOR,
@@ -8281,6 +8292,129 @@ class AutoContr(Controller):
                 )
             self.auto_stability_decision_snapshots[condition_id] = snapshot
         self._write_auto_stability_decision_snapshot_exports()
+        if self.robo_params.get('auto_stability_shadow_v2_mode', 'off') == 'shadow':
+            self._refresh_auto_stability_shadow_v2(batch_number, records)
+
+    def _refresh_auto_stability_shadow_v2(self, batch_number, records):
+        '''Freeze and fit raw-reader v2 evidence without influencing selection.'''
+        if getattr(self, 'auto_stability_shadow_v2_failed', False):
+            return
+        try:
+            from auto_stability_shadow_v2_runtime import (
+                build_shadow_batch_snapshots, merge_shadow_snapshots,
+                shadow_training_records,
+            )
+            from auto_stability_response_v2_model import StabilityV2ShadowModel
+            settings = {
+                'decision_horizon_s': self.robo_params['auto_stability_decision_horizon_s'],
+                'post_peak_horizon_s': self.robo_params['auto_stability_shadow_v2_post_peak_horizon_s'],
+                'endpoint_tolerance_s': self.robo_params['auto_stability_shadow_v2_endpoint_tolerance_s'],
+                'min_peak_absorbance': self.robo_params['auto_stability_min_peak_absorbance'],
+                'max_peak_absorbance': self.robo_params['auto_stability_max_peak_absorbance'],
+                'minimum_detectable_decline': self.robo_params['auto_stability_shadow_v2_min_detectable_decline'],
+            }
+            batch_snapshots = build_shadow_batch_snapshots(
+                records, self.auto_model_performance_rows, int(batch_number),
+                self.variable_reagents, self.min_conc, self.max_conc,
+                settings, self.robo_params,
+                self.robo_params['auto_stability_replicate_log10_loss_rate_sd_max'],
+                self.num_duplicates,
+            )
+            merged = merge_shadow_snapshots(
+                self.auto_stability_shadow_v2_snapshots, batch_snapshots
+            )
+            training_records, policy_id = shadow_training_records(merged)
+            snapshot_path = os.path.join(
+                self.out_path, 'pr_data', 'stability', 'stability_shadow_v2_snapshots.json'
+            )
+            os.makedirs(os.path.dirname(snapshot_path), exist_ok=True)
+            temporary_path = None
+            try:
+                with NamedTemporaryFile(
+                        mode='w', encoding='utf-8', dir=os.path.dirname(snapshot_path),
+                        delete=False) as handle:
+                    temporary_path = handle.name
+                    json.dump(merged, handle, sort_keys=True, indent=2, allow_nan=False)
+                    handle.write('\n')
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary_path, snapshot_path)
+                temporary_path = None
+            finally:
+                if temporary_path is not None and os.path.exists(temporary_path):
+                    os.remove(temporary_path)
+            self.auto_stability_shadow_v2_snapshots = merged
+            shadow = self.auto_stability_shadow_v2_model
+            if shadow is None:
+                shadow = StabilityV2ShadowModel(self.variable_reagents, policy_id)
+            elif shadow.policy_id != policy_id:
+                raise ValueError('Shadow response policy changed after snapshots were frozen')
+            summary = shadow.refresh(training_records)
+            self.auto_stability_shadow_v2_model = shadow
+            self.auto_stability_shadow_v2_summary = dict(summary, enabled=True,
+                                                          snapshot_path=snapshot_path,
+                                                          selection_role='shadow_only')
+            if summary.get('status') == 'fit_failed':
+                raise RuntimeError('Shadow model fit failed: {}'.format(summary.get('error')))
+            self._write_auto_stability_shadow_v2_exports()
+        except Exception as exc:
+            # A reporting-only failure must never select a recipe, overwrite
+            # the legacy model, or change the physical workflow. A sticky
+            # fault prevents later batches from hiding an incomplete history.
+            self.auto_stability_shadow_v2_failed = True
+            self.auto_stability_shadow_v2_summary = {
+                'enabled': True, 'status': 'shadow_failed', 'fitted': False,
+                'selection_role': 'shadow_only', 'error': str(exc),
+            }
+            try:
+                directory = os.path.join(self.out_path, 'pr_data', 'stability')
+                os.makedirs(directory, exist_ok=True)
+                self._write_auto_stability_reporting_csv(
+                    os.path.join(directory, 'stability_shadow_v2_model_status.csv'),
+                    [self.auto_stability_shadow_v2_summary],
+                )
+            except Exception as export_exc:
+                print('<<controller warning>> Could not save shadow failure '
+                      'status: {}'.format(export_exc))
+            print('<<controller warning>> Stability v2 shadow disabled after '
+                  'an audit error; legacy selection remains unchanged: {}'.format(exc))
+
+    def _write_auto_stability_shadow_v2_exports(self):
+        '''Export only already-frozen observational responses and QC.'''
+        directory = os.path.join(self.out_path, 'pr_data', 'stability')
+        os.makedirs(directory, exist_ok=True)
+        wells, conditions, training = [], [], []
+        for identity, snapshot in sorted(self.auto_stability_shadow_v2_snapshots.items()):
+            condition = dict(snapshot['condition_summary'])
+            condition['well_statuses'] = self._serialize_auto_audit_value(condition['well_statuses'])
+            condition['missing_evidence_by_well'] = self._serialize_auto_audit_value(
+                condition['missing_evidence_by_well'])
+            conditions.append(condition)
+            for well in snapshot['expected_wells']:
+                response = dict(snapshot['well_responses'].get(well) or {})
+                spectral_qc = snapshot['spectral_qc_by_well'].get(well) or {}
+                response.update({'condition_id': identity, 'wellname': well,
+                                 'policy_id': snapshot['policy_id'],
+                                 'reader_location': spectral_qc.get('reader_location', ''),
+                                 'spectral_qc_snapshot_raw_scan_id': spectral_qc.get(
+                                     'spectral_qc_snapshot_raw_scan_id', ''),
+                                 'spectral_qc_status': spectral_qc.get('spectral_qc_status', 'missing'),
+                                 'missing_evidence_reason': snapshot['missing_wells'].get(well, '')})
+                response['eligible_scan_ids'] = self._serialize_auto_audit_value(
+                    response.get('eligible_scan_ids', []))
+                wells.append(response)
+        for row in (self.auto_stability_shadow_v2_summary or {}).get('audit', []):
+            training.append(dict(row))
+        return [self._write_auto_stability_reporting_csv(os.path.join(directory, filename), rows)
+                for filename, rows in (
+                    ('stability_shadow_v2_wells.csv', wells),
+                    ('stability_shadow_v2_conditions.csv', conditions),
+                    ('stability_shadow_v2_training_audit.csv', training),
+                    ('stability_shadow_v2_model_status.csv', [{
+                        key: value for key, value in (self.auto_stability_shadow_v2_summary or {}).items()
+                        if key != 'audit'
+                    }]),
+                )]
 
     def _get_auto_stability_companion_reporting_records(self):
         '''Return frozen decision evidence only for cross-batch model refresh.'''
@@ -10909,6 +11043,11 @@ class AutoContr(Controller):
             'auto_stability_min_peak_absorbance',
             'auto_stability_max_peak_absorbance',
             'auto_stability_min_peak_prominence',
+            'auto_stability_shadow_v2_mode',
+            'auto_stability_shadow_v2_post_peak_horizon_s',
+            'auto_stability_shadow_v2_endpoint_tolerance_s',
+            'auto_stability_shadow_v2_min_detectable_decline',
+            'auto_stability_replicate_log10_loss_rate_sd_max',
         )
         auto_settings = {
             key: self.robo_params.get(key)
@@ -32426,6 +32565,22 @@ class AutoContr(Controller):
             '- Selection/condition audit: `pr_data/auto_model_performance_log.csv`.',
             '',
         ]
+        if self.robo_params.get('auto_stability_shadow_v2_mode') == 'shadow':
+            shadow_summary = getattr(self, 'auto_stability_shadow_v2_summary', None) or {}
+            lines.extend([
+                '## Observational v2 shadow response',
+                '',
+                '- Status: `{}`; accepted conditions: {}.'.format(
+                    shadow_summary.get('status', 'not yet evaluated'),
+                    shadow_summary.get('accepted_condition_count', 0)),
+                '- Shadow evidence and any shadow model are observational only; '
+                'they do not select recipes or alter the legacy model.',
+                '- Available frozen snapshots and audit exports are under '
+                '`pr_data/stability/stability_shadow_v2_*`.',
+            ])
+            if shadow_summary.get('error'):
+                lines.append('- Shadow error: `{}`.'.format(shadow_summary['error']))
+            lines.append('')
         scheduler_audit_summary = (
             self.auto_stability_reporting_summary or {}
         ).get('scheduler_audit_summary')

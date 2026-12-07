@@ -5792,6 +5792,45 @@ after the first-peak check and retained the same one-accepted-condition result
 under explicitly test-only settings. Dependency deprecation warnings remain.
 No full final suite has yet been rerun after the latest verification changes.
 
+**Stage 14J4 — optional v2 shadow integration:** the fixed-reference v2
+response can now be enabled for observational use on the existing
+stability-only, pipette-mix/each-completion cross-batch path. It is off by
+default; older workbooks therefore retain their previous selection behavior.
+When explicitly enabled, the Header must provide the post-peak horizon,
+endpoint tolerance and minimum detectable decline; existing explicit
+spectral-QC and replicate-variability settings also apply. Synthetic DEBUG
+evidence and unsupported modes are rejected during configuration. These
+parameters are not scientifically calibrated defaults.
+
+At a batch decision snapshot, raw-reader evidence is checked against well,
+condition, scan and interval identities. Complete v2 responses, censored or
+missing evidence, QC outcomes, recipe identities and the existing physical
+location/plate-generation metadata are frozen separately from the legacy
+model. Later observations are audit-only. Snapshot policies cannot be mixed
+or previously frozen conditions changed. The separate shadow GP is rebuilt
+from cumulative eligible shadow evidence and never proposes recipes or
+modifies legacy model state. Per-well and condition CSVs, a training audit,
+model-status CSV, snapshot JSON and report entry identify the observational
+path. An error disables further shadow refreshes for the run and records a
+warning/status when possible; the legacy path continues independently.
+
+Hardware-free validation: Python 3.9 compilation passed for controller,
+optimizer and changed modules/tests; AST parsing found no duplicate class
+methods in five inspected modules; nine focused configuration/runtime tests
+and the full 645-test local suite passed. Tests include raw-evidence
+identity, later-scan immutability, missing evidence, policy/history rejection,
+and a synthetic controller-method failure path. Matplotlib/pyparsing and
+paramz deprecation warnings occurred. The test environment is not the lab-PC
+environment. No hardware, Pi connection, protocol launcher, Auto-main code,
+packet, movement or live recipe-selection path was changed or exercised.
+This is source/synthetic validation, not a controlled-run or chemistry
+validation. Response parameters, spectral admissibility, FWHM interpretation
+and suitability of v2 for live optimization remain scientific review items.
+The next review should exercise saved real-format output and controller
+integration before a combined controlled water/chemistry checkpoint is
+planned; do not claim that this stage alone validates chemistry or authorizes
+autonomous use of the v2 model.
+
 ---
 
 # End of Auto Mode Validation Notes

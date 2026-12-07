@@ -1,6 +1,7 @@
 '''Isolated shadow-model contract for the versioned retention response.
 
-No controller or optimizer calls this module.  A fresh legacy GP backend is
+The optional controller reporting path calls this module in shadow mode only;
+it does not participate in recipe selection. A fresh legacy GP backend is
 used only as a numerical regression primitive; its legacy metadata is never
 exposed as the meaning of this versioned target.
 '''
