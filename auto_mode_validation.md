@@ -5933,6 +5933,36 @@ related dependency deprecation warnings appeared on an unsuppressed focused
 run. Generated package tables are reproducible for a fixed seed and source
 files. The test-only local environment is not identical to lab deployment.
 
+**Stage 14J7 — exploratory peak-reselection uncertainty:** added isolated
+`auto_stability_peak_uncertainty_study.py` and
+`docs/codex/STAGE_14J7_PEAK_UNCERTAINTY.md`. This tests a parametric
+bootstrap that reselects a noisy maximum on every draw, using an assumed
+full-trajectory linear mean and known AR(1) covariance. The resulting
+percentile interval is not guaranteed selective inference and is not a
+censored GP. A prespecified full-line GLS comparator avoids choosing a
+noisy maximum but can include formation and measures a different target.
+
+With saved 14C2 water scan-start patterns, 100 simulation trials per cell,
+100 draws and the explicitly assumed synthetic noise, illustrative flat
+A=0.55, independent/no-drift cells yielded intervals for only 4/100 and
+3/100 trials at noise SD 0.001 and 0.005. None of those few intervals
+covered the selected-segment truth; denominators are too small for precise
+coverage claims. Full-line intervals were available 100/100 and covered
+their own full-line truth 96% and 97% under the assumed correct noise
+model; they do not validate a post-formation stability objective. RTG_019
+replay yielded two exploratory intervals and withheld four, under assumed
+noise SD 0.003 and AR(1) correlation 0.3 with no new spectral QC. None
+of these assumptions is calibrated reader noise or chemistry validation.
+
+Do not promote this bootstrap into v2 selection. A formation-plus-decay
+generative model and actual noise characterization remain research options,
+not prerequisites automatically proven by this study. The module is not
+imported by controller/optimizer, and no live behavior, Pi or hardware was
+changed. Python 3.9 compilation, six focused tests, and 663 hardware-free
+tests passed. Local package warnings and nonidentical lab-PC dependencies
+remain. Source hashes and all synthetic scenario outputs are saved in the
+temporary review package; the research note records the limitations.
+
 ---
 
 # End of Auto Mode Validation Notes
