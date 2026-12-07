@@ -1,7 +1,8 @@
 '''Offline validation for the opt-in v2 shadow configuration.'''
 import unittest
 
-from auto_stability_shadow_v2_config import parse_shadow_v2_config, StabilityShadowConfigError
+from auto_stability_shadow_v2_config import (parse_shadow_v2_config,
+    parse_stability_response_config, StabilityShadowConfigError)
 
 
 def stability():
@@ -39,6 +40,21 @@ class ShadowConfigTests(unittest.TestCase):
                        {'auto_stability_shadow_v2_post_peak_horizon_s': 500}):
             with self.subTest(change=change), self.assertRaises(StabilityShadowConfigError):
                 parse_shadow_v2_config(dict(header(), **change), stability())
+
+    def test_live_v2_is_explicit_and_cannot_share_shadow_mode(self):
+        self.assertEqual('legacy', parse_stability_response_config({}, {})['auto_stability_response_mode'])
+        active = dict(header(), auto_stability_shadow_v2_mode='off',
+                      auto_stability_response_mode='normalized_v2')
+        settings = parse_stability_response_config(active, stability())
+        self.assertEqual('normalized_v2', settings['auto_stability_response_mode'])
+        self.assertEqual('off', settings['auto_stability_shadow_v2_mode'])
+        for changed in (dict(active, auto_stability_shadow_v2_mode='shadow'),
+                        dict(active, auto_stability_response_mode='unknown'),
+                        dict(active, auto_stability_shadow_v2_min_detectable_decline='')):
+            with self.assertRaises(StabilityShadowConfigError):
+                parse_stability_response_config(changed, stability())
+        with self.assertRaises(StabilityShadowConfigError):
+            parse_stability_response_config(active, dict(stability(), auto_stability_debug_mode='synthetic_companion_evidence'))
 
 
 if __name__ == '__main__':

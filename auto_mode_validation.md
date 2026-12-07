@@ -5864,6 +5864,41 @@ a GP fit from multiple QC-eligible real chemistry conditions remain untested.
 No source-code defect was established by these replays; no controller,
 optimizer, packet or physical behavior was changed in this review.
 
+**Stage 14J5 — opt-in v2 stability-only selection:** implemented the explicit
+Header `auto_stability_response_mode=normalized_v2`; missing/blank or
+`legacy` preserves legacy stability-selection behavior. V2 selection reuses
+the cross-batch raw-reader v2 evidence path and existing physical candidate
+feasibility checks, requires the explicit v2 horizon, tolerance, detection
+limit and spectral/replicate settings, and cannot be combined with shadow
+mode, synthetic DEBUG evidence, monitor/target-then-stability execution,
+or non-cross-batch scheduling. Existing stability-only checkpoint mode
+remains OFF. No historical legacy model/checkpoint is reinterpreted.
+
+The v2 GP and reference-peak GP train separately on matching eligible
+condition identities. Missing/censored responses and failed QC are retained
+as exclusions; no numerical substitute is injected. Selection verifies the
+active response version, policy, fitted model states and matching condition
+histories and fails closed before the next proposed recipe if these checks
+fail. Selection metadata distinguishes normalized log-loss rate (1/s) from
+legacy absolute absorbance-loss rate; logs, recipe exports and the run report
+record the active response/policy. The separate legacy model remains an audit
+comparator, not a fallback for v2 selection. A QC pass is not proof of the
+desired nanocrystal identity.
+
+Hardware-free verification: Python 3.9 compilation passed; AST inspection
+found no duplicate methods in four changed modules; the full local unittest
+suite passed 650 tests with matplotlib/pyparsing and paramz deprecation
+warnings. Synthetic tests exercised a fitted v2 GPy backend through the
+existing constrained selector, rejected mismatched signal-model histories,
+and blocked v2 fallback to a fitted legacy model. RTG_019 saved-data replay
+still yielded one eligible condition under illustrative test-only settings,
+insufficient for fitting; this is not a successful real-chemistry optimizer
+test. No hardware, Pi connection, protocol launcher, Auto-main packet,
+reader scheduling or movement was changed or executed. The local Python
+environment does not replicate every lab-PC production dependency. This is
+software validation only: a combined-file/real-data review and an explicitly
+approved supervised validation plan remain before deployment or chemistry.
+
 ---
 
 # End of Auto Mode Validation Notes

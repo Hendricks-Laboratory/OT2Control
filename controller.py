@@ -5924,7 +5924,8 @@ class AutoContr(Controller):
         # run, and are the only stability evidence that may reach a
         # cross-batch companion-model refresh.
         self.auto_stability_decision_snapshots = {}
-        # The v2 model is strictly observational and cannot select recipes.
+        # The separate v2 model is observational unless normalized_v2 is
+        # explicitly selected; its history is never merged with legacy data.
         self.auto_stability_shadow_v2_snapshots = {}
         self.auto_stability_shadow_v2_model = None
         self.auto_stability_shadow_v2_summary = None
@@ -5987,10 +5988,10 @@ class AutoContr(Controller):
             for row in self.header_data[1:]
         }
         stability_settings = parse_auto_stability_header_settings(header_dict)
-        # Validate the opt-in observational v2 pathway before any hardware
-        # connection; missing rows remain strictly inert for older workbooks.
-        from auto_stability_shadow_v2_config import parse_shadow_v2_config
-        stability_settings.update(parse_shadow_v2_config(
+        # Validate response and shadow configuration before any hardware
+        # connection; missing rows preserve legacy workbook behavior.
+        from auto_stability_shadow_v2_config import parse_stability_response_config
+        stability_settings.update(parse_stability_response_config(
             header_dict, stability_settings
         ))
 
@@ -6126,6 +6127,9 @@ class AutoContr(Controller):
                         ],
                     )
                 )
+                if stability_settings.get('auto_stability_response_mode') == 'normalized_v2':
+                    print('<<controller>> Stability-only response: normalized_v2; '
+                          'only QC-eligible, uncensored v2 conditions may train selection.')
 
                 if stability_settings['auto_stability_debug_mode'] == (
                         STABILITY_DEBUG_MODE_SYNTHETIC_COMPANION_EVIDENCE):
@@ -8292,11 +8296,12 @@ class AutoContr(Controller):
                 )
             self.auto_stability_decision_snapshots[condition_id] = snapshot
         self._write_auto_stability_decision_snapshot_exports()
-        if self.robo_params.get('auto_stability_shadow_v2_mode', 'off') == 'shadow':
+        if (self.robo_params.get('auto_stability_shadow_v2_mode', 'off') == 'shadow'
+                or self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2'):
             self._refresh_auto_stability_shadow_v2(batch_number, records)
 
     def _refresh_auto_stability_shadow_v2(self, batch_number, records):
-        '''Freeze and fit raw-reader v2 evidence without influencing selection.'''
+        '''Freeze and fit v2 evidence for the explicitly configured role.'''
         if getattr(self, 'auto_stability_shadow_v2_failed', False):
             return
         try:
@@ -8351,20 +8356,22 @@ class AutoContr(Controller):
                 raise ValueError('Shadow response policy changed after snapshots were frozen')
             summary = shadow.refresh(training_records)
             self.auto_stability_shadow_v2_model = shadow
+            selection_role = ('live_v2' if self.robo_params.get(
+                'auto_stability_response_mode', 'legacy') == 'normalized_v2' else 'shadow_only')
             self.auto_stability_shadow_v2_summary = dict(summary, enabled=True,
                                                           snapshot_path=snapshot_path,
-                                                          selection_role='shadow_only')
+                                                          selection_role=selection_role)
             if summary.get('status') == 'fit_failed':
                 raise RuntimeError('Shadow model fit failed: {}'.format(summary.get('error')))
             self._write_auto_stability_shadow_v2_exports()
         except Exception as exc:
-            # A reporting-only failure must never select a recipe, overwrite
-            # the legacy model, or change the physical workflow. A sticky
-            # fault prevents later batches from hiding an incomplete history.
+            # A sticky fault prevents incomplete history from being hidden.
+            # Active v2 must stop before selection; shadow leaves legacy intact.
             self.auto_stability_shadow_v2_failed = True
+            active = self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2'
             self.auto_stability_shadow_v2_summary = {
                 'enabled': True, 'status': 'shadow_failed', 'fitted': False,
-                'selection_role': 'shadow_only', 'error': str(exc),
+                'selection_role': 'live_v2' if active else 'shadow_only', 'error': str(exc),
             }
             try:
                 directory = os.path.join(self.out_path, 'pr_data', 'stability')
@@ -8376,8 +8383,9 @@ class AutoContr(Controller):
             except Exception as export_exc:
                 print('<<controller warning>> Could not save shadow failure '
                       'status: {}'.format(export_exc))
-            print('<<controller warning>> Stability v2 shadow disabled after '
-                  'an audit error; legacy selection remains unchanged: {}'.format(exc))
+            print('<<controller warning>> Stability v2 disabled after an audit '
+                  'error; {}: {}'.format('next v2 selection will stop' if active
+                                         else 'legacy selection remains unchanged', exc))
 
     def _write_auto_stability_shadow_v2_exports(self):
         '''Export only already-frozen observational responses and QC.'''
@@ -11043,6 +11051,7 @@ class AutoContr(Controller):
             'auto_stability_min_peak_absorbance',
             'auto_stability_max_peak_absorbance',
             'auto_stability_min_peak_prominence',
+            'auto_stability_response_mode',
             'auto_stability_shadow_v2_mode',
             'auto_stability_shadow_v2_post_peak_horizon_s',
             'auto_stability_shadow_v2_endpoint_tolerance_s',
@@ -14899,6 +14908,14 @@ class AutoContr(Controller):
                 ),
                 'stability_selection_status': prediction_metadata.get(
                     'stability_selection_status'
+                ),
+                'stability_response_version': prediction_metadata.get('stability_response_version') or (
+                    'fixed_reference_post_peak_log_retention_v2' if stability_only_mode and
+                    self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2'
+                    else 'legacy_tail_minimum_v1' if stability_only_mode else None),
+                'stability_response_policy_id': prediction_metadata.get('stability_response_policy_id'),
+                'predicted_stability_normalized_log_loss_rate_per_s': self._safe_float_or_none(
+                    prediction_metadata.get('predicted_stability_normalized_log_loss_rate_per_s')
                 ),
                 'stability_evidence_source': prediction_metadata.get(
                     'stability_evidence_source', 'raw_reader'
@@ -31415,6 +31432,8 @@ class AutoContr(Controller):
             'stability_selection_status': metadata.get(
                 'stability_selection_status'
             ),
+            'stability_response_version': metadata.get('stability_response_version'),
+            'stability_response_policy_id': metadata.get('stability_response_policy_id'),
             'stability_model_status': metadata.get('stability_model_status'),
             'signal_model_status': metadata.get('signal_model_status'),
             'predicted_stability_log10_loss_rate': metadata.get(
@@ -32323,7 +32342,9 @@ class AutoContr(Controller):
             {
                 'batch_number': int(self.batch_num),
                 'loss_rate_model': copy.deepcopy(
-                    self.auto_stability_model_summary
+                    self.auto_stability_shadow_v2_summary
+                    if self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2'
+                    else self.auto_stability_model_summary
                 ),
                 'signal_model': copy.deepcopy(
                     self.auto_stability_signal_model_summary
@@ -32509,6 +32530,9 @@ class AutoContr(Controller):
                 )
 
         report_path = os.path.join(self.out_path, 'auto_run_report.md')
+        use_v2 = self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2'
+        active_summary = (getattr(self, 'auto_stability_shadow_v2_summary', None)
+                          if use_v2 else self.auto_stability_model_summary) or {}
         lines = [
             '# Auto Stability-Only Run Report',
             '',
@@ -32518,8 +32542,11 @@ class AutoContr(Controller):
             '',
             '## Selection contract',
             '',
-            '- Objective: minimize predicted `log10(post-peak absorbance '
-            'loss rate in absorbance/s)` among physically executable recipes.',
+            ('- Objective: minimize predicted `log10(normalized post-peak '
+             'log-loss rate in 1/s)` among physically executable recipes.' if use_v2 else
+             '- Objective: minimize predicted `log10(post-peak absorbance '
+             'loss rate in absorbance/s)` among physically executable recipes.'),
+            '- Response mode: `{}`.'.format('normalized_v2' if use_v2 else 'legacy'),
             '- Signal gate: the complete predicted reference-peak interval '
             '`mean ± z × SD` had to remain within the configured absorbance '
             'bounds.',
@@ -32545,10 +32572,10 @@ class AutoContr(Controller):
             '## Companion models',
             '',
             '- Loss-rate GP: `{}` from {} accepted condition(s).'.format(
-                (self.auto_stability_model_summary or {}).get(
+                active_summary.get(
                     'status', 'not recorded'
                 ),
-                (self.auto_stability_model_summary or {}).get(
+                active_summary.get(
                     'accepted_condition_count', 0
                 ),
             ),
@@ -32565,6 +32592,15 @@ class AutoContr(Controller):
             '- Selection/condition audit: `pr_data/auto_model_performance_log.csv`.',
             '',
         ]
+        if use_v2:
+            lines.extend([
+                '## Active versioned response', '',
+                '- Response version: `{}`; policy: `{}`.'.format(
+                    active_summary.get('response_version', 'not recorded'),
+                    active_summary.get('policy_id', 'not recorded')),
+                '- Versioned snapshots, exclusions and training audit: '
+                '`pr_data/stability/stability_shadow_v2_*`.', '',
+            ])
         if self.robo_params.get('auto_stability_shadow_v2_mode') == 'shadow':
             shadow_summary = getattr(self, 'auto_stability_shadow_v2_summary', None) or {}
             lines.extend([
@@ -33388,6 +33424,20 @@ class AutoContr(Controller):
                 min_concentrations=self.min_conc,
                 max_concentrations=self.max_conc,
             )
+            if self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2':
+                # Both models must derive from the same v2-qualified conditions;
+                # this never changes the legacy signal model's training policy.
+                accepted = {
+                    key for key, snapshot in self.auto_stability_shadow_v2_snapshots.items()
+                    if snapshot.get('condition_summary', {}).get('status') == 'eligible'
+                }
+                for record in training_records:
+                    if (record.get('stability_signal_model_training_status') == 'accepted'
+                            and record.get('condition_id') not in accepted):
+                        record['stability_signal_model_training_status'] = 'rejected_v2_condition_ineligible'
+                        record['stability_signal_model_training_reason'] = (
+                            'Condition is not eligible under the active versioned response and QC policy.'
+                        )
             evidence_source = records.get(
                 'stability_evidence_source', 'raw_reader'
             )
@@ -33518,11 +33568,14 @@ class AutoContr(Controller):
                 STABILITY_MODE_STABILITY_ONLY):
             return None, None, None
 
-        stability_summary = getattr(self, 'auto_stability_model_summary', None)
+        use_v2 = self.robo_params.get('auto_stability_response_mode', 'legacy') == 'normalized_v2'
+        stability_summary = getattr(self, 'auto_stability_shadow_v2_summary' if use_v2
+                                    else 'auto_stability_model_summary', None)
         signal_summary = getattr(
             self, 'auto_stability_signal_model_summary', None
         )
-        stability_model = getattr(self, 'auto_stability_model', None)
+        stability_model = getattr(self, 'auto_stability_shadow_v2_model' if use_v2
+                                  else 'auto_stability_model', None)
         signal_model = getattr(self, 'auto_stability_signal_model', None)
         if (
                 not isinstance(stability_summary, dict)
@@ -33536,6 +33589,7 @@ class AutoContr(Controller):
             )
         failed_statuses = {
             'reporting_or_model_refresh_failed',
+            'shadow_failed',
             STABILITY_MODEL_STATUS_FIT_FAILED,
             STABILITY_SIGNAL_MODEL_STATUS_FIT_FAILED,
         }
@@ -33557,6 +33611,21 @@ class AutoContr(Controller):
                     ),
                 )
             )
+        if use_v2:
+            if (stability_summary.get('selection_role') != 'live_v2'
+                    or stability_summary.get('response_version') != getattr(stability_model, 'response_version', None)
+                    or stability_summary.get('policy_id') != getattr(stability_model, 'policy_id', None)):
+                raise AutoStabilityValidationError(
+                    'V2 selection requires a current live-v2 model with the exact frozen response policy.'
+                )
+            v2_ids = {key for key, snapshot in self.auto_stability_shadow_v2_snapshots.items()
+                      if snapshot.get('condition_summary', {}).get('status') == 'eligible'}
+            signal_ids = {row.get('condition_id') for row in self.auto_stability_signal_model_training_records
+                          if row.get('stability_signal_model_training_status') == 'accepted'}
+            if v2_ids != signal_ids:
+                raise AutoStabilityValidationError(
+                    'V2 stability and signal model condition histories do not match; selection is blocked.'
+                )
         if (
                 stability_summary.get('status') != 'fitted'
                 or signal_summary.get('status') != 'fitted'
@@ -35691,6 +35760,9 @@ class AutoContr(Controller):
                 'portfolio_nearest_distance',
                 'stability_selection_mode',
                 'stability_selection_status',
+                'stability_response_version',
+                'stability_response_policy_id',
+                'predicted_stability_normalized_log_loss_rate_per_s',
                 'stability_model_status',
                 'stability_model_accepted_condition_count',
                 'signal_model_status',

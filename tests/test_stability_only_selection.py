@@ -117,6 +117,18 @@ def _model(volume_feasible=None):
 
 
 class StabilityOnlySelectionTests(unittest.TestCase):
+    def test_v2_selection_reports_correct_units_and_policy(self):
+        class V2(_FittedLossModel):
+            response_version = 'fixed_reference_post_peak_log_retention_v2'
+            policy_id = 'sha256:' + 'a' * 64
+        model = _model()
+        model.getNextStabilityOnlyReaction(V2(), _ConstantSignalModel(), .35, .65, 1.0)
+        metadata = model.last_stability_only_selection_metadata
+        self.assertEqual(V2.response_version, metadata['stability_response_version'])
+        self.assertEqual(V2.policy_id, metadata['stability_response_policy_id'])
+        self.assertIsNone(metadata['predicted_stability_loss_rate_absorbance_per_s'])
+        self.assertIsNotNone(metadata['predicted_stability_normalized_log_loss_rate_per_s'])
+
     def test_selection_uses_no_lambda_prediction_and_minimizes_loss_rate(self):
         model = _model()
         proposed = model.getNextStabilityOnlyReaction(

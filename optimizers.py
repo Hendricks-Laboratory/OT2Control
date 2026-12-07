@@ -2967,6 +2967,9 @@ class OptimizationModel():
                 and not math.isfinite(predicted_stability_loss_rate)):
             predicted_stability_loss_rate = None
 
+        is_v2 = getattr(stability_model, 'response_version', None) == (
+            'fixed_reference_post_peak_log_retention_v2'
+        )
         return {
             'normalized_recipe': full_x.copy(),
             'volume_balance': volume_balance,
@@ -2986,7 +2989,10 @@ class OptimizationModel():
                 predicted_stability_log10_std
             ),
             'predicted_stability_loss_rate_absorbance_per_s': (
-                predicted_stability_loss_rate
+                None if is_v2 else predicted_stability_loss_rate
+            ),
+            'predicted_stability_normalized_log_loss_rate_per_s': (
+                predicted_stability_loss_rate if is_v2 else None
             ),
         }
 
@@ -3249,6 +3255,9 @@ class OptimizationModel():
         ]
         common_metadata = {
             'stability_selection_mode': 'stability_only',
+            'stability_response_version': getattr(
+                stability_model, 'response_version', 'legacy_tail_minimum_v1'),
+            'stability_response_policy_id': getattr(stability_model, 'policy_id', None),
             'stability_model_status': getattr(stability_model, 'status', None),
             'stability_model_accepted_condition_count': int(
                 getattr(stability_model, 'X', np.empty((0,))).shape[0]
@@ -3355,6 +3364,9 @@ class OptimizationModel():
             'predicted_stability_loss_rate_absorbance_per_s': selected_result[
                 'predicted_stability_loss_rate_absorbance_per_s'
             ],
+            'predicted_stability_normalized_log_loss_rate_per_s': selected_result.get(
+                'predicted_stability_normalized_log_loss_rate_per_s'
+            ),
         })
         if getattr(self, 'terminal_verbosity', 'standard') != 'essential':
             print(

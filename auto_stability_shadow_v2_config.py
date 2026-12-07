@@ -7,6 +7,27 @@ class StabilityShadowConfigError(ValueError):
     '''Shadow configuration is unsupported or scientifically incomplete.'''
 
 
+def parse_stability_response_config(header, stability):
+    '''Choose a version without changing legacy workbooks or shadow semantics.'''
+    mode = str(header.get('auto_stability_response_mode', 'legacy')).strip().lower()
+    if mode in ('', 'none'):
+        mode = 'legacy'
+    if mode not in ('legacy', 'normalized_v2'):
+        raise StabilityShadowConfigError(
+            'auto_stability_response_mode must be legacy or normalized_v2')
+    shadow = parse_shadow_v2_config(header, stability)
+    if mode == 'normalized_v2':
+        if shadow['auto_stability_shadow_v2_mode'] != 'off':
+            raise StabilityShadowConfigError(
+                'normalized_v2 selection and observational shadow mode are mutually exclusive')
+        active_header = dict(header, auto_stability_shadow_v2_mode='shadow')
+        active_settings = parse_shadow_v2_config(active_header, stability)
+        active_settings['auto_stability_shadow_v2_mode'] = 'off'
+        shadow.update(active_settings)
+    shadow['auto_stability_response_mode'] = mode
+    return shadow
+
+
 def parse_shadow_v2_config(header, stability):
     '''Validate explicit v2 settings before any physical connection.
 

@@ -1,7 +1,6 @@
-'''Isolated shadow-model contract for the versioned retention response.
+'''Versioned model contract for the normalized retention response.
 
-The optional controller reporting path calls this module in shadow mode only;
-it does not participate in recipe selection. A fresh legacy GP backend is
+A separately opted-in controller may use this model for selection. A fresh legacy GP backend is
 used only as a numerical regression primitive; its legacy metadata is never
 exposed as the meaning of this versioned target.
 '''
@@ -43,6 +42,8 @@ def build_shadow_records(evidence, normalized_recipes):
 
 class StabilityV2ShadowModel:
     '''Fit immutable condition-level histories without mixing response policies.'''
+
+    response_version = RESPONSE_VERSION
 
     def __init__(self, variable_reagents, policy_id):
         names = tuple(str(name).strip() for name in variable_reagents)
@@ -117,3 +118,17 @@ class StabilityV2ShadowModel:
         if self._backend is None:
             raise StabilityResponseValidationError('No shadow model history is available')
         return self._backend.predict_log10_loss_rate_distribution(normalized_recipes)
+
+    @property
+    def status(self):
+        return getattr(self._backend, 'status', 'insufficient_observations')
+
+    @property
+    def X(self):
+        if self._backend is None:
+            import numpy as np
+            return np.empty((0, len(self.variable_reagents)))
+        return self._backend.X
+
+    def predict_log10_loss_rate_distribution(self, normalized_recipes):
+        return self.predict(normalized_recipes)
