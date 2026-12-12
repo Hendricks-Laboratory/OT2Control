@@ -367,6 +367,17 @@ def terminal_output_capture_guard(func):
             return func(self, *args, **kwargs)
 
         except Exception as error:
+            # The inner error boundary has already handled the failure. Only
+            # a specifically marked insufficient-evidence stop may now add
+            # best-effort plots, without delaying the existing fault handler.
+            pending = getattr(self, '_auto_stability_partial_report_error', None)
+            if pending is error:
+                self._auto_stability_partial_report_error = None
+                try:
+                    self._export_auto_stability_insufficient_evidence(error)
+                except Exception as export_exc:
+                    print('<<controller warning>> Insufficient-evidence '
+                          'reporting failed: {}'.format(export_exc))
             # ``_error_handler`` performs controlled connection/reader
             # shutdown and then re-raises. Without this explicit write, the
             # process-level traceback is emitted only after ``finally`` has
@@ -29546,9 +29557,11 @@ class AutoContr(Controller):
         summary = getattr(self, 'auto_stability_reporting_summary', None)
         if not isinstance(summary, dict) or 'records' not in summary:
             return []
+        from auto_stability_v2_plotting import v2_plot_view, write_v2_response_plot
+        records = v2_plot_view(summary['records'])
         plot_dir = os.path.join(self.out_path, 'Plots', 'stability')
         output_paths = write_stability_plot_suite(
-            summary['records'],
+            records,
             plot_dir,
             decision_horizon_s=self.robo_params.get(
                 'auto_stability_decision_horizon_s'
@@ -29562,20 +29575,19 @@ class AutoContr(Controller):
         # retained before any DEBUG synthetic-companion substitution.  It is
         # still a final reporting-only operation and cannot schedule work.
         output_paths.extend(write_stability_spectral_evidence_plot_suite(
-            summary['records'], plot_dir
+            records, plot_dir
         ))
-        # Stage 14I remains explicitly monitor-only.  This summary figure is
-        # derived from the immutable raw-reader evidence and cannot filter a
-        # condition, modify a model, or alter a completed physical run.
+        # The final figure reads already frozen QC evidence in active v2;
+        # rendering itself cannot change eligibility or a completed run.
         output_paths.extend(write_stability_spectral_admissibility_plot_suite(
-            summary['records'], plot_dir
+            records, plot_dir
         ))
         # The animation suite is a best-effort post-run review convenience.
         # A GIF encoder failure must never obscure the completed-run records,
         # static plots, or model/robot outcome.
         try:
             output_paths.extend(write_stability_spectral_animation_suite(
-                summary['records'], plot_dir
+                records, plot_dir
             ))
         except Exception as exc:
             print(
@@ -29586,8 +29598,9 @@ class AutoContr(Controller):
         # finalized reporting rows only and cannot schedule robot or reader
         # work, alter frozen evidence, or change any optimizer decision.
         output_paths.extend(write_stability_dashboard_plot_suite(
-            summary['records'], plot_dir
+            records, plot_dir
         ))
+        output_paths.extend(write_v2_response_plot(records, plot_dir))
         summary['plot_paths'] = output_paths
         return output_paths
     
@@ -32435,11 +32448,20 @@ class AutoContr(Controller):
                 '<<controller>> selecting next stability-only reaction from '
                 'updated companion models'
             )
-            (
-                stability_model,
-                signal_model,
-                trigger_variable_index
-            ) = self._get_auto_stability_only_selection_context()
+            try:
+                (
+                    stability_model,
+                    signal_model,
+                    trigger_variable_index
+                ) = self._get_auto_stability_only_selection_context()
+            except AutoStabilityValidationError as exc:
+                # Preserve the existing error boundary and physical teardown.
+                # Mark only this exact stop for best-effort reporting after
+                # that boundary has handled the original exception.
+                if (self.robo_params.get('auto_stability_response_mode') == 'normalized_v2'
+                        and str(exc).startswith('Stability-only selection requires fitted current-run ')):
+                    self._auto_stability_partial_report_error = exc
+                raise
             normalized_recipe = model.getNextStabilityOnlyReaction(
                 stability_model=stability_model,
                 signal_model=signal_model,
@@ -32485,6 +32507,30 @@ class AutoContr(Controller):
             self._complete_auto_stability_observation_window()
         model.quit = True
         self._finalize_auto_stability_only_run(model)
+
+    def _export_auto_stability_insufficient_evidence(self, error):
+        '''Write partial evidence on a no-model stop without robot actions.'''
+        self._export_auto_model_performance_log()
+        self._generate_auto_stability_reporting_exports()
+        paths = []
+        if self.robo_params.get('auto_plot_profile') != 'off':
+            try:
+                paths = self._plot_auto_stability_reporting_artifacts()
+                if paths:
+                    self._append_auto_plot_manifest('insufficient_evidence', paths)
+            except Exception as exc:
+                print('<<controller warning>> Partial stability figures '
+                      'were not generated: {}'.format(exc))
+        report_path = os.path.join(self.out_path, 'auto_run_report.md')
+        with open(report_path, 'w', encoding='utf-8') as handle:
+            handle.write('# Stability-only run stopped: insufficient evidence\n\n'
+                         'No further recipe was selected. This is a partial '
+                         'report, not a completed observation window.\n\n'
+                         'Reason: {}\n\nFrozen v2 evidence and training audit: '
+                         '`pr_data/stability/stability_shadow_v2_*`.\n'
+                         .format(error))
+        print('<<controller>> Partial insufficient-evidence report saved: {}'
+              .format(report_path))
 
     def _finalize_auto_stability_only_run(self, model):
         '''Finalize target-free stability-only artifacts without lambda output.'''
@@ -33660,6 +33706,16 @@ class AutoContr(Controller):
                 STABILITY_MODE_TARGET_THEN_STABILITY):
             return []
         records = self._build_auto_stability_reporting_records()
+        records['stability_response_mode'] = self.robo_params.get(
+            'auto_stability_response_mode', 'legacy')
+        if records['stability_response_mode'] == 'normalized_v2':
+            records['v2_frozen_snapshots'] = copy.deepcopy(
+                getattr(self, 'auto_stability_shadow_v2_snapshots', {}) or {})
+            records['v2_training_audit'] = copy.deepcopy(
+                (getattr(self, 'auto_stability_shadow_v2_summary', None) or {}).get('audit', []))
+            records['v2_model_status'] = (
+                getattr(self, 'auto_stability_shadow_v2_summary', None) or {}
+            ).get('status', 'not recorded')
         stability_path = os.path.join(self.out_path, 'pr_data', 'stability')
         os.makedirs(stability_path, exist_ok=True)
         output_specs = [

@@ -6013,4 +6013,43 @@ performance remain open. Details are in
 
 ---
 
+## Stage 14J9 — Mode-aware v2 reporting and insufficient-evidence closeout
+
+Implemented 2026-12-11 on Auto-RTG. Active normalized-v2 plots now use the
+frozen versioned well responses, condition summaries, QC decisions and
+training eligibility audit. They omit the legacy absolute-loss and legacy
+replicate-QC plots; shared raw spectral, trajectory and timing views remain.
+The v2 response figure reports normalized k in 1/s, the condition mean and
+log10 replicate SD, and missing/censored/QC reasons without inventing values.
+Its model status and training eligibility are distinct. In-window scans are
+not automatically model-eligible. Spectral QC in a v2 figure is the frozen
+decision QC, not a later max-window monitor-only decision. Plotting projections
+re-evaluate full reader intervals against the decision horizon without mutating
+the source records or model snapshots. The review bundle preserves this v2
+evidence so the same writers can render offline. Legacy bundles retain their
+legacy default. FWHM remains the existing diagnostic; no fitting method or
+scientific threshold was promoted.
+
+For the specific active-v2, insufficient-fitted-model selection stop, the
+original exception is still raised and the existing error handler runs first.
+Only then does the capture wrapper attempt partial audit exports, figures and a
+clearly incomplete report; failure of reporting cannot hide the original
+exception. This path does not drain outstanding windows, select another
+recipe, or call a new physical operation. Other errors and legacy operation
+retain the previous handling. The partial report is not a successful run or
+proof that all observation windows completed.
+
+Python 3.9 compilation and AST duplicate-method checks passed. The complete
+hardware-free suite passed 675 tests before a final marker-offset-only plot
+adjustment; the 10 focused v2 tests passed after that adjustment. The suite
+showed existing dependency deprecation warnings. A synthetic example was
+rendered and visually inspected; it is not chemistry. No actual lab-PC/Pi
+deployment, water validation, real-chemistry v2 fitting, or new physical
+movement was tested. The local test dependencies do not exactly reproduce the
+lab PC. A supervised water debug and subsequent chemistry validation remain
+necessary; pre-trigger mixing is a separate movement whose deployed capability
+and supervised water behavior have not been verified by this work.
+
+---
+
 # End of Auto Mode Validation Notes

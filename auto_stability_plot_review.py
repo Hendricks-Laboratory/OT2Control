@@ -131,7 +131,9 @@ def render_stability_plot_review_bundle(input_path, output_dir):
         write_stability_spectral_admissibility_plot_suite,
     )
 
-    records = load_stability_plot_review_bundle(input_path)
+    from auto_stability_v2_plotting import v2_plot_view, write_v2_response_plot
+
+    records = v2_plot_view(load_stability_plot_review_bundle(input_path))
     paths = write_stability_plot_suite(
         records,
         output_dir,
@@ -144,4 +146,5 @@ def render_stability_plot_review_bundle(input_path, output_dir):
     ))
     paths.extend(write_stability_spectral_animation_suite(records, output_dir))
     paths.extend(write_stability_dashboard_plot_suite(records, output_dir))
+    paths.extend(write_v2_response_plot(records, output_dir))
     return paths

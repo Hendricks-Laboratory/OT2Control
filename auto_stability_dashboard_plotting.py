@@ -383,10 +383,11 @@ def write_stability_dashboard_plot_suite(records, output_dir):
         if not os.path.isdir(directory):
             os.makedirs(directory)
     paths = []
-    paths.extend(_plot_replicate_loss_rates(replicate_rows, records, output_dir))
-    paths.extend(_plot_replicate_signal(replicate_rows, records, output_dir))
-    paths.extend(_plot_well_completeness_matrix(
-        replicate_rows, records, output_dir
-    ))
+    if records.get('stability_response_mode') != 'normalized_v2':
+        paths.extend(_plot_replicate_loss_rates(replicate_rows, records, output_dir))
+        paths.extend(_plot_replicate_signal(replicate_rows, records, output_dir))
+        paths.extend(_plot_well_completeness_matrix(
+            replicate_rows, records, output_dir
+        ))
     paths.extend(_plot_reader_throughput(throughput_rows, records, output_dir))
     return paths

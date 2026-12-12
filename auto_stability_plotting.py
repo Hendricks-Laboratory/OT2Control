@@ -622,7 +622,8 @@ def write_stability_plot_suite(records, output_dir, decision_horizon_s=None,
     paths.extend(_plot_trajectory_atlas(
         plot_data, output_dir, decision_horizon_s, maximum_window_s
     ))
-    paths.extend(_plot_condition_loss_rates(plot_data, output_dir))
+    if records.get('stability_response_mode') != 'normalized_v2':
+        paths.extend(_plot_condition_loss_rates(plot_data, output_dir))
     paths.extend(_plot_lifecycle_timeline(plot_data, output_dir))
     paths.extend(_plot_scan_membership(plot_data, output_dir))
     paths.extend(_plot_evidence_boundaries(
@@ -713,7 +714,8 @@ def _add_observed_reader_notice(figure, plot_data, footer_note=None):
     figure.subplots_adjust(
         bottom=max(float(figure.subplotpars.bottom), minimum_bottom)
     )
-    notice = 'Observed blank-corrected raw-reader spectra; solid = metric-eligible, dashed = audit-only.'
+    notice = ('Observed blank-corrected raw-reader spectra; solid = in-window interval, '
+              'dashed = audit-only. In-window does not imply model inclusion.')
     if plot_data['debug_companion_active']:
         notice += ' DEBUG companion evidence was not used in these figures.'
     figure.text(0.5, 0.025, notice, ha='center', va='bottom', fontsize=8)

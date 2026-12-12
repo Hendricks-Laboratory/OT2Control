@@ -44,19 +44,24 @@ def write_stability_spectral_admissibility_plot_suite(records, output_dir):
     ], fontsize=8)
     axis.invert_yaxis()
     axis.set_xlabel('Dominant peak plateau centre (nm)')
-    axis.set_title('Spectral-admissibility QC — monitor-only snapshot')
+    active_v2 = records.get('stability_response_mode') == 'normalized_v2'
+    axis.set_title('Spectral-admissibility QC — {}'.format(
+        'frozen v2 decision snapshot' if active_v2 else 'monitor-only snapshot'))
     axis.grid(axis='x', alpha=0.2)
     axis.text(
         0.0, -0.16,
-        'Earliest fully decision-eligible observed spectrum per well. '
-        'Pass/fail is audit evidence only; it does not gate this run.',
+        ('Frozen per-well QC is one requirement for v2 condition eligibility; '
+         'passing does not prove nanocrystal identity.' if active_v2 else
+         'Earliest fully decision-eligible observed spectrum per well. '
+         'Pass/fail is audit evidence only; it does not gate this run.'),
         transform=axis.transAxes, fontsize=8, va='top'
     )
     figure.tight_layout()
     figure.subplots_adjust(bottom=0.21)
     output_path = os.path.join(
         output_dir, 'spectral_evidence',
-        'spectral_admissibility_monitor_only.png'
+        ('spectral_admissibility_v2_final.png' if active_v2 else
+         'spectral_admissibility_monitor_only.png')
     )
     directory = os.path.dirname(output_path)
     if not os.path.isdir(directory):
