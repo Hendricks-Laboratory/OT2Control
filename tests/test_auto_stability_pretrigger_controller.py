@@ -7,6 +7,7 @@ import os
 from types import SimpleNamespace
 import unittest
 import uuid
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -143,6 +144,9 @@ class PretriggerControllerTests(unittest.TestCase):
             '_require_auto_main_pretrigger_mix_capability',
             '_get_auto_stability_robot_location',
             '_build_auto_stability_pretrigger_mix_request',
+            '_get_auto_stability_reader_locations',
+            '_run_auto_stability_pretrigger_mix_before_transfer',
+            '_send_transfer_command',
         ])
 
     def _controller(self):
@@ -240,6 +244,130 @@ class PretriggerControllerTests(unittest.TestCase):
         ] = 'auto-pretrigger-well-mix-v1'
         with self.assertRaisesRegex(RuntimeError, 'protocol version'):
             controller._require_auto_main_pretrigger_mix_capability()
+
+    def _runtime_controller(self, volume=179.99999999999997, deck_pos=4):
+        controller = self._controller()
+        well = 'autowell0C1.0'
+        controller._cached_reader_locs[well] = SimpleNamespace(
+            deck_pos=deck_pos, loc='A1', vol=volume)
+        controller._update_cached_locs = Mock()
+        controller._uses_auto_stability_pretrigger_pipette_mix = Mock(return_value=True)
+        controller._is_auto_stability_trigger_row = Mock(return_value=True)
+        controller.rxn_df = self._protocol()
+        controller._request_auto_stability_pretrigger_mix = Mock(return_value={'accepted': True})
+        return controller
+
+    def test_actual_pretrigger_hook_accepts_expected_partial_volume(self):
+        controller = self._runtime_controller()
+        result = controller._run_auto_stability_pretrigger_mix_before_transfer(
+            controller.rxn_df.iloc[-1], ('autowell0C1.0', 20.0))
+        self.assertTrue(result['accepted'])
+        request = controller._request_auto_stability_pretrigger_mix.call_args[0][0]
+        self.assertEqual(180.0, request['expected_well_volume_uL'])
+        self.assertEqual('E1', request['expected_loc'])
+        self.assertEqual(180.0, sum(x['volume_uL'] for x in request['expected_prior_additions']))
+
+    def test_pretrigger_volume_tracks_configured_final_and_trigger(self):
+        controller = self._runtime_controller(volume=190.0)
+        controller.tot_vols['autowell0C1.0'] = 220.0
+        controller.rxn_df.loc[1, 'autowell0C1.0'] = 130.0
+        controller.rxn_df.loc[4, 'autowell0C1.0'] = 30.0
+        controller._run_auto_stability_pretrigger_mix_before_transfer(
+            controller.rxn_df.iloc[-1], ('autowell0C1.0', 30.0))
+        request = controller._request_auto_stability_pretrigger_mix.call_args[0][0]
+        self.assertEqual(190.0, request['expected_well_volume_uL'])
+        self.assertEqual(190.0, sum(x['volume_uL'] for x in request['expected_prior_additions']))
+
+    def test_bad_pretrigger_volume_and_deck_fail_before_mix_packet(self):
+        for volume, deck in [(179.0, 4), (180.0, 2), (200.0, 4)]:
+            with self.subTest(volume=volume, deck=deck):
+                controller = self._runtime_controller(volume=volume, deck_pos=deck)
+                with self.assertRaisesRegex(RuntimeError, 'pre-trigger mixing'):
+                    controller._run_auto_stability_pretrigger_mix_before_transfer(
+                        controller.rxn_df.iloc[-1], ('autowell0C1.0', 20.0))
+                controller._request_auto_stability_pretrigger_mix.assert_not_called()
+
+    def test_default_scan_volume_still_requires_full_final_volume(self):
+        controller = self._runtime_controller(volume=180.0)
+        with self.assertRaisesRegex(RuntimeError, 'expected 200.0'):
+            controller._get_auto_stability_reader_locations(['autowell0C1.0'])
+        controller._cached_reader_locs['autowell0C1.0'].vol = 200.0
+        self.assertEqual(['A1'], controller._get_auto_stability_reader_locations(['autowell0C1.0']))
+
+    def test_pretrigger_and_completed_checks_share_existing_tolerance(self):
+        well = 'autowell0C1.0'
+        for expected, offset, accepted in [(180.0, 0.0005, True),
+                                           (180.0, 0.002, False),
+                                           (200.0, 0.0005, True),
+                                           (200.0, 0.002, False)]:
+            with self.subTest(expected=expected, offset=offset):
+                controller = self._runtime_controller(volume=expected + offset)
+                kwargs = ({'expected_volumes_uL': {well: expected}}
+                          if expected == 180.0 else {})
+                if accepted:
+                    self.assertEqual(['A1'], controller._get_auto_stability_reader_locations([well], **kwargs))
+                else:
+                    with self.assertRaises(RuntimeError):
+                        controller._get_auto_stability_reader_locations([well], **kwargs)
+
+    def test_real_hook_preserves_float_artifact_cleanup_in_prior_additions(self):
+        controller = self._runtime_controller()
+        controller.rxn_df.loc[1, 'autowell0C1.0'] = 120.00000000000001
+        controller.rxn_df.loc[2, 'autowell0C1.0'] = 19.999999999999996
+        controller._run_auto_stability_pretrigger_mix_before_transfer(
+            controller.rxn_df.iloc[-1], ('autowell0C1.0', 20.000000000000004))
+        request = controller._request_auto_stability_pretrigger_mix.call_args[0][0]
+        self.assertAlmostEqual(180.0, request['expected_well_volume_uL'])
+        self.assertEqual(120.0, request['expected_prior_additions'][1]['volume_uL'])
+        self.assertEqual(20.0, request['expected_prior_additions'][2]['volume_uL'])
+
+    def test_explicit_expected_volume_cannot_be_missing_or_invalid(self):
+        controller = self._runtime_controller()
+        for expected in [{}, {'other': 180.0}, {'autowell0C1.0': None},
+                         {'autowell0C1.0': float('nan')}, {'autowell0C1.0': 0.0}]:
+            with self.subTest(expected=expected):
+                with self.assertRaises(RuntimeError):
+                    controller._get_auto_stability_reader_locations(
+                        ['autowell0C1.0'], expected_volumes_uL=expected)
+        controller._update_cached_locs.assert_not_called()
+
+    def test_trigger_not_sent_if_pretrigger_acknowledgement_fails(self):
+        controller = self._runtime_controller()
+        controller._requires_auto_stability_per_well_completion = Mock(return_value=True)
+        controller._request_auto_stability_pretrigger_mix.side_effect = RuntimeError('bad acknowledgment')
+        controller.portal = SimpleNamespace(send_pack=Mock())
+        row = controller.rxn_df.iloc[-1].copy()
+        row['callbacks'] = ''
+        # Local test pandas may be newer than the lab's 1.2.x and lack the
+        # legacy Series.iteritems API used by the unchanged transfer path.
+        with patch.object(pd.Series, 'iteritems', pd.Series.items, create=True):
+            with self.assertRaisesRegex(RuntimeError, 'bad acknowledgment'):
+                controller._send_transfer_command(row, 1)
+        controller._request_auto_stability_pretrigger_mix.assert_called_once()
+        controller.portal.send_pack.assert_not_called()
+
+    def test_trigger_dispatch_waits_until_pretrigger_hook_completes(self):
+        controller = self._runtime_controller()
+        events = []
+        controller._requires_auto_stability_per_well_completion = Mock(return_value=True)
+        controller._request_auto_stability_pretrigger_mix = Mock(
+            side_effect=lambda request: events.append(('pre_mix_ack', request)) or {'accepted': True})
+        controller.portal = SimpleNamespace(
+            send_pack=Mock(side_effect=lambda *args: events.append(('trigger_transfer', args)) or 1),
+            burn_pipe=Mock(side_effect=lambda: events.append(('trigger_ready', None))))
+        controller._record_auto_stability_trigger_dispatch = Mock(
+            side_effect=lambda row, steps, command: [steps[0][0]])
+        controller._confirm_auto_stability_trigger_step_completion = Mock(
+            side_effect=lambda wells: events.append(('completion_hook', wells)) or True)
+        controller.save = Mock()
+        controller._confirm_auto_stability_trigger_completion = Mock()
+        row = controller.rxn_df.iloc[-1].copy()
+        row['callbacks'] = ''
+        with patch.object(pd.Series, 'iteritems', pd.Series.items, create=True):
+            controller._send_transfer_command(row, 1)
+        self.assertEqual(['pre_mix_ack', 'trigger_transfer', 'trigger_ready', 'completion_hook'],
+                         [event[0] for event in events])
+        self.assertEqual(180.0, events[0][1]['expected_well_volume_uL'])
 
 
 if __name__ == '__main__':

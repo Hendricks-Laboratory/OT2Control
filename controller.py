@@ -6342,7 +6342,9 @@ class AutoContr(Controller):
         # Refresh the same reader->robot mapping used by the post-trigger
         # packet. This read-only mapping check happens before any pre-mix
         # packet, while the trigger remains absent from the physical well.
-        self._get_auto_stability_reader_locations([wellname])
+        self._get_auto_stability_reader_locations(
+            [wellname], expected_volumes_uL={wellname: expected_well_volume_uL}
+        )
         expected_prior_additions = (
             self._get_auto_stability_pretrigger_prior_additions(
                 self.rxn_df,
@@ -7553,32 +7555,54 @@ class AutoContr(Controller):
             )
         return str(scan_protocol).strip()
 
-    def _get_auto_stability_reader_locations(self, wellnames):
-        '''Resolve active logical wells into the reader layout with scan checks.'''
+    def _get_auto_stability_reader_locations(self, wellnames, expected_volumes_uL=None):
+        '''Resolve plate wells and validate their phase-specific cached volumes.
+
+        Normal post-trigger and scan callers retain the final-volume check.
+        The pre-trigger hook supplies an explicit expected volume for every
+        requested well; it must never silently fall back to a final volume.
+        '''
+        if expected_volumes_uL is not None:
+            if not isinstance(expected_volumes_uL, dict) or set(expected_volumes_uL) != set(wellnames):
+                raise RuntimeError(
+                    'Pre-trigger location check requires an explicit expected '
+                    'volume for each requested well.'
+                )
+            for expected in expected_volumes_uL.values():
+                if (isinstance(expected, bool) or not isinstance(expected, (int, float))
+                        or not math.isfinite(expected) or expected <= 0):
+                    raise RuntimeError(
+                        'Pre-trigger location check requires a finite positive '
+                        'expected well volume.'
+                    )
         self._update_cached_locs(wellnames)
         well_locations = []
         for wellname in wellnames:
             entry = self._cached_reader_locs[wellname]
             if entry.deck_pos not in [4, 7]:
                 raise RuntimeError(
-                    'Auto stability monitoring cannot scan {} because it is '
+                    'Auto stability {} cannot validate {} because it is '
                     'not on a plate reader (deck position {}).'.format(
-                        wellname,
-                        entry.deck_pos
-                    )
+                        'pre-trigger mixing' if expected_volumes_uL is not None
+                        else 'monitoring', wellname, entry.deck_pos)
                 )
+            expected_volume = (
+                expected_volumes_uL[wellname] if expected_volumes_uL is not None
+                else self.tot_vols.get(wellname)
+            )
             if (
-                    wellname in self.tot_vols
+                    expected_volume is not None
                     and not math.isclose(
                         entry.vol,
-                        self.tot_vols[wellname],
+                        expected_volume,
                         rel_tol=0,
                         abs_tol=1e-3
                     )):
                 raise RuntimeError(
-                    'Auto stability monitoring cannot scan {} because its '
+                    'Auto stability {} cannot validate {} because its '
                     'cached volume {} uL does not match the expected {} uL.'
-                    .format(wellname, entry.vol, self.tot_vols[wellname])
+                    .format('pre-trigger mixing' if expected_volumes_uL is not None
+                            else 'monitoring', wellname, entry.vol, expected_volume)
                 )
             well_locations.append(entry.loc)
         return well_locations

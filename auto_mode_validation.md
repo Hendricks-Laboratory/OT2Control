@@ -6052,4 +6052,49 @@ and supervised water behavior have not been verified by this work.
 
 ---
 
+## Stage 14J9 pre-trigger partial-volume correction
+
+On 2026-12-11 the controlled `DEBUGRTG_STAGE14J9_V2_PREPOST_WATER_1`
+water attempt stopped at the first trigger-row pre-mix hook. The reader-location
+helper checked the pre-trigger cached volume of 179.99999999999997 uL against
+the 200 uL finished-well total. The attached terminal traceback shows that the
+failure happened before a pre-trigger mix request or that trigger transfer was
+dispatched; the misleading message mentioned scanning because the helper was
+shared with scan staging. Previous non-trigger transfers had occurred and the
+run was conservatively classified as a potentially partial transfer fault.
+The full output folder was not available for this code-only correction.
+
+The pre-trigger hook now supplies each well's configured total minus its own
+trigger transfer as an explicit expected volume to the existing reader-location
+validator. The normal scan and post-trigger callers retain the configured final
+volume check. Both use the existing absolute 0.001 uL `math.isclose` tolerance.
+Before a pre-mix request the separately existing prior-additions sum check and
+the Pi's exact-history and volume safeguards remain in force; the Pi uses a
+stricter 0.000001 uL tolerance for those checks, so controller acceptance alone
+does not imply Pi acceptance. No hard-coded reaction or trigger volume was
+added. No packet, reader-coordinate mapping, liquid transfer, mix volume,
+clearance, observer timing, or Auto-main runtime was changed.
+
+Hardware-free Python 3.9 tests exercised the actual hook at the reported
+floating-point value, different configured final/trigger volumes, invalid
+volume and deck, default full-volume scan behavior, 0.001 uL comparison
+boundaries, artifact cleanup, and trigger dispatch only after the pre-mix hook
+returns. The local environment's newer pandas required a test-only shim for
+the legacy `Series.iteritems` used by unchanged production code. Compilation,
+AST duplicate-definition checks, 12 targeted-mix handshake tests, source-level
+Auto-RTG/Auto-main pre-trigger request/acknowledgment and packet/version
+comparison, and the complete 684-test hardware-free suite passed. Existing
+dependency deprecation warnings remain; the local dependencies differ from the
+lab PC. No physical system, Pi connection, protocol or credentials were used.
+These results do not validate physical clearance, mixing, deployed code, a
+successful water retry or chemistry.
+
+The accidental tracked `optimizers 2.py` was removed from Auto-RTG after its
+Git blob was verified identical to `optimizers.py`; the actual optimizer was
+not modified and the duplicate remains in Git history. The next step after
+review and deployment is a fresh, supervised water debug; preserve the prior
+partial output and verify the physical setup rather than resuming that run.
+
+---
+
 # End of Auto Mode Validation Notes
